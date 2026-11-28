@@ -1,7 +1,11 @@
 // Strength training: 4-day program templates, live set logging, history.
 import * as db from '../db.js';
 import { h, sheet, field, select, num, today, fmtDate, DOW, weekday, toast, refresh, uid } from '../util.js';
-import { workoutVolume } from '../metrics.js';
+import { workoutVolume, fmtSet } from '../metrics.js';
+
+// One-sided moves log left and right reps separately. Explicit flag wins; otherwise inferred from "/ side" or "/ leg".
+const isSided = (x) => x.sided ?? /\/\s*(side|leg|arm)\b/i.test(x.reps || x.target || '');
+const blankSet = (sided, w = null) => (sided ? { w, rL: null, rR: null, done: false } : { w, r: null, done: false });
 
 const LIB = {
   'Chest': ['Bench press', 'Incline dumbbell press', 'Machine chest press', 'Cable fly', 'Push-up'],
@@ -97,8 +101,9 @@ export async function startWorkout(tpl, date = today()) {
   if (activeWorkout()) return toast('Finish the workout in progress first');
   const entries = (tpl?.exercises || []).map((x) => {
     const last = lastSets(x.exerciseId);
-    return { exerciseId: x.exerciseId, name: exName(x.exerciseId), target: `${x.sets} × ${x.reps}`, load: x.load || '', note: x.note || '',
-      sets: Array.from({ length: x.sets || 3 }, (_, i) => ({ w: last?.sets[i]?.w ?? last?.sets.at(-1)?.w ?? null, r: null, done: false })) };
+    const sided = isSided(x);
+    return { exerciseId: x.exerciseId, name: exName(x.exerciseId), target: `${x.sets} × ${x.reps}`, load: x.load || '', note: x.note || '', sided,
+      sets: Array.from({ length: x.sets || 3 }, (_, i) => blankSet(sided, last?.sets[i]?.w ?? last?.sets.at(-1)?.w ?? null)) };
   });
   await db.put({ type: 'workout', date, templateId: tpl?.id || null, name: tpl?.name || 'Custom workout', startTs: Date.now(), entries });
   location.hash = '#train';
@@ -140,27 +145,46 @@ function renderActive(root, w) {
   w.entries.forEach((e, ei) => {
     const last = e.exerciseId ? lastSets(e.exerciseId, w.id) : null;
     const rows = h('div', { class: 'sets' });
+    const sided = isSided(e);
+    // sets logged before L/R existed: carry the single reps value to both sides
+    if (sided) for (const x of e.sets) if (x.r != null && x.rL == null && x.rR == null) { x.rL = x.rR = x.r; delete x.r; }
     const drawRows = () => rows.replaceChildren(
-      h('div', { class: 'set head' }, h('span', null, 'Set'), h('span', null, 'Weight'), h('span', null, 'Reps'), h('span', null, '')),
+      h('div', { class: 'set head' + (sided ? ' lr' : '') }, h('span', null, 'Set'), h('span', null, 'Weight'),
+        sided ? [h('span', null, 'Left'), h('span', null, 'Right')] : h('span', null, 'Reps'), h('span', null, '')),
       ...e.sets.map((st, si) => {
+        const prev = last?.sets[si];
         const wi = h('input', { type: 'number', inputmode: 'decimal', step: 'any', value: st.w ?? '', 'aria-label': 'Weight', oninput: () => { st.w = num(wi.value); save(); } });
-        const ri = h('input', { type: 'number', inputmode: 'numeric', value: st.r ?? '', placeholder: last?.sets[si]?.r ?? '', 'aria-label': 'Reps', oninput: () => { st.r = num(ri.value); save(); } });
+        // one reps box, or one per side; prev reps from a both-sides log fill either side
+        const reps = (sided ? [['rL', 'Left reps'], ['rR', 'Right reps']] : [['r', 'Reps']]).map(([k, label]) => {
+          const ph = prev?.[k] ?? (sided ? prev?.r : null) ?? null;
+          const el = h('input', { type: 'number', inputmode: 'numeric', value: st[k] ?? '', placeholder: ph ?? '', 'aria-label': label, oninput: () => { st[k] = num(el.value); save(); } });
+          return { k, el, ph };
+        });
         const ok = h('button', { class: 'done-btn' + (st.done ? ' on' : ''), 'aria-label': 'Mark set done', onclick: () => {
-          if (!st.done && st.r == null && last?.sets[si]?.r != null) { st.r = last.sets[si].r; ri.value = st.r; }
+          if (!st.done) for (const { k, el, ph } of reps) if (st[k] == null && ph != null) { st[k] = ph; el.value = ph; }
           st.done = !st.done; ok.classList.toggle('on', st.done); save();
         } }, '✓');
-        return h('div', { class: 'set' }, h('span', null, String(si + 1)), wi, ri, ok);
+        return h('div', { class: 'set' + (sided ? ' lr' : '') }, h('span', null, String(si + 1)), wi, reps.map((x) => x.el), ok);
       }));
+    // Switch an exercise between one reps box and left/right boxes, keeping what was typed.
+    const toggleSided = () => {
+      e.sided = !sided;
+      e.sets = e.sets.map((x) => (e.sided
+        ? { w: x.w, rL: x.r ?? null, rR: x.r ?? null, done: x.done }
+        : { w: x.w, r: x.rL != null || x.rR != null ? Math.min(...[x.rL, x.rR].filter((v) => v != null)) : null, done: x.done }));
+      save().then(refresh);
+    };
     drawRows();
     root.append(h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('strong', null, e.name), h('small', null, e.target || '')),
       e.load ? h('small', { class: 'last' }, 'Trial load: ' + e.load) : null,
       e.note ? h('p', { class: 'note' }, e.note) : null,
-      h('small', { class: 'last' }, last ? `Last (${fmtDate(last.date, { month: 'short', day: 'numeric' })}): ` + last.sets.map((s) => `${s.w ?? 'BW'}×${s.r ?? '?'}`).join(', ') : 'No previous log'),
+      h('small', { class: 'last' }, last ? `Last (${fmtDate(last.date, { month: 'short', day: 'numeric' })}): ` + last.sets.map(fmtSet).join(', ') : 'No previous log'),
       rows,
       h('div', { class: 'actions left' },
-        h('button', { class: 'btn small', onclick: () => { const p = e.sets.at(-1); e.sets.push({ w: p?.w ?? null, r: null, done: false }); save(); drawRows(); } }, '+ Set'),
+        h('button', { class: 'btn small', onclick: () => { e.sets.push(blankSet(sided, e.sets.at(-1)?.w ?? null)); save(); drawRows(); } }, '+ Set'),
         h('button', { class: 'btn small', onclick: () => { if (e.sets.length > 1) { e.sets.pop(); save(); drawRows(); } } }, '− Set'),
+        h('button', { class: 'btn small', 'aria-pressed': String(sided), onclick: toggleSided }, sided ? 'L/R on' : 'L/R off'),
         h('button', { class: 'btn small', onclick: () => exercisePicker((x) => { w.entries[ei] = { ...e, exerciseId: x.id, name: x.name }; save().then(refresh); }) }, 'Swap'),
         h('button', { class: 'btn small danger', onclick: () => { if (confirm(`Remove ${e.name}?`)) { w.entries.splice(ei, 1); save().then(refresh); } } }, 'Remove'))));
   });
@@ -210,7 +234,7 @@ function workoutDetail(w) {
   const s = sheet(w.name, h('div', null,
     h('div', { class: 'row' }, field('Date', date), field('Minutes', dur)),
     w.entries.map((e) => h('p', null, h('strong', null, e.name), h('br'),
-      e.sets.filter((x) => x.done).map((x) => `${x.w ?? 'BW'}×${x.r ?? '?'}`).join(', ') || 'no sets completed')),
+      e.sets.filter((x) => x.done).map(fmtSet).join(', ') || 'no sets completed')),
     w.notes ? h('p', { class: 'note' }, w.notes) : null,
     h('div', { class: 'actions' },
       h('button', { class: 'btn danger', onclick: async () => { if (confirm('Delete this workout?')) { await db.del(w.id); s.close(); refresh(); } } }, 'Delete'),
@@ -231,6 +255,7 @@ export function renderProgram(root) {
       const reps = h('input', { value: x.reps, 'aria-label': 'Rep target', onchange: () => { x.reps = reps.value; save(); } });
       const note = h('input', { value: x.note || '', placeholder: 'Cue / limitation note (e.g. neutral grip, stop above parallel)', onchange: () => { x.note = note.value; save(); } });
       const load = h('input', { value: x.load || '', placeholder: 'Trial load (e.g. 10–15 lb each)', 'aria-label': 'Trial load', onchange: () => { x.load = load.value; save(); } });
+      const lr = h('input', { type: 'checkbox', checked: isSided(x), onchange: () => { x.sided = lr.checked; save(); } });
       const mv = (d) => () => { const j = i + d; if (j < 0 || j >= t.exercises.length) return; [t.exercises[i], t.exercises[j]] = [t.exercises[j], t.exercises[i]]; save().then(refresh); };
       return h('div', { class: 'prog-ex' },
         h('div', { class: 'prog-top' }, h('strong', null, exName(x.exerciseId)),
@@ -240,6 +265,7 @@ export function renderProgram(root) {
             h('button', { class: 'icon-btn', 'aria-label': 'Swap exercise', onclick: () => exercisePicker((e) => { x.exerciseId = e.id; save().then(refresh); }) }, '⇄'),
             h('button', { class: 'icon-btn', 'aria-label': 'Remove', onclick: () => { t.exercises.splice(i, 1); save().then(refresh); } }, '✕'))),
         h('div', { class: 'prog-fields' }, sets, h('span', null, 'sets ×'), reps, h('span', null, 'reps')),
+        h('label', { class: 'check' }, lr, ' Log left and right separately'),
         load, note);
     });
     const estMin = Math.round(t.exercises.reduce((s, x) => s + (x.sets || 0), 0) * 2.75 + 3);

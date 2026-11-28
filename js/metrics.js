@@ -42,8 +42,15 @@ export function firstDate() {
   return min;
 }
 
+// One-sided sets store reps per side (rL / rR) instead of r.
+export const isSidedSet = (x) => x.rL != null || x.rR != null;
+// Total reps moved in a set (both sides added together for one-sided work).
+export const setReps = (x) => (isSidedSet(x) ? (x.rL || 0) + (x.rR || 0) : x.r || 0);
+// Reps used for strength estimates: the weaker side sets the limit.
+export const setLimitReps = (x) => (isSidedSet(x) ? Math.min(...[x.rL, x.rR].filter((v) => v != null)) : x.r || 0);
+export const fmtSet = (x) => `${x.w ?? 'BW'}×${isSidedSet(x) ? `${x.rL ?? '?'}/${x.rR ?? '?'}` : x.r ?? '?'}`;
 export const workoutVolume = (w) =>
-  (w.entries || []).reduce((s, e) => s + e.sets.reduce((t, x) => t + (x.done && x.w && x.r ? x.w * x.r : 0), 0), 0);
+  (w.entries || []).reduce((s, e) => s + e.sets.reduce((t, x) => t + (x.done && x.w ? x.w * setReps(x) : 0), 0), 0);
 
 // Returns [{ key, label, unit, group, get(date, idx) -> number|null }]
 export function metricList() {
@@ -67,14 +74,14 @@ export function metricList() {
       get: (d, i) => (i.doses.get(d) || []).filter((r) => r.itemId === it.id).reduce((t, r) => t + (r.dose || 0), 0) });
   // Exercise progress: best estimated 1RM that day (Epley), only on days it was trained.
   const exNames = new Map();
-  for (const w of db.all('workout')) for (const e of w.entries || []) if (e.sets.some((x) => x.done && x.w && x.r)) exNames.set(e.exerciseId || e.name, e.name);
+  for (const w of db.all('workout')) for (const e of w.entries || []) if (e.sets.some((x) => x.done && x.w && setLimitReps(x))) exNames.set(e.exerciseId || e.name, e.name);
   for (const [id, name] of exNames)
     out.push({ key: 'lift.' + id, label: name + ' est. 1RM', unit: 'lb', group: 'Lifts',
       get: (d, i) => {
         let best = null;
         for (const w of i.workouts.get(d) || []) for (const e of w.entries || [])
           if ((e.exerciseId || e.name) === id) for (const x of e.sets)
-            if (x.done && x.w && x.r) { const est = x.w * (1 + x.r / 30); if (best == null || est > best) best = est; }
+            if (x.done && x.w && setLimitReps(x)) { const est = x.w * (1 + setLimitReps(x) / 30); if (best == null || est > best) best = est; }
         return best;
       } });
   // Lab markers (sparse).

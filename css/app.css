@@ -106,6 +106,7 @@ input[type=date], input[type=time] { min-width: 0; -webkit-appearance: none; app
 
 .sets { margin: 8px 0; }
 .set { display: grid; grid-template-columns: 28px 1fr 1fr 48px; gap: 8px; align-items: center; margin: 6px 0; }
+.set.lr { grid-template-columns: 24px 1.15fr 1fr 1fr 48px; gap: 6px; }
 .set.head { font-size: 12px; color: var(--text-2); }
 .set > span:first-child { text-align: center; color: var(--text-2); }
 .done-btn { min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text-2); font-size: 18px; }
