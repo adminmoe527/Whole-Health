@@ -116,6 +116,9 @@ input[type=date], input[type=time] { min-width: 0; -webkit-appearance: none; app
 .note { color: var(--text-2); font-size: 14px; border-left: 3px solid var(--line); padding-left: 8px; }
 .prog-ex { border-top: 1px solid var(--line); padding: 10px 0; }
 .prog-top { display: flex; justify-content: space-between; align-items: center; }
+.prog-ex > input { margin-top: 6px; }
+.plan summary { color: var(--text); font-weight: 600; padding: 0; }
+.plan p { font-size: 14px; color: var(--text-2); }
 .prog-fields { display: grid; grid-template-columns: 64px auto 1fr auto; gap: 8px; align-items: center; margin: 6px 0; color: var(--text-2); font-size: 14px; }
 
 .marker { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 6px; padding: 8px 0; border-top: 1px solid var(--line); }
