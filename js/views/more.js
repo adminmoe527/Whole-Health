@@ -70,6 +70,16 @@ export function renderData(root) {
     try { await db.importAll(JSON.parse(await f.text()), { replace: true }); toast('Backup restored'); refresh(); }
     catch (e) { alert('Restore failed: ' + e.message); }
   } });
+  const add = h('input', { type: 'file', accept: '.json,application/json', onchange: async () => {
+    const f = add.files[0];
+    if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      await db.importAll(data, { replace: false });
+      toast(`Added ${data.records.length} record(s)`); refresh();
+    } catch (e) { alert('Could not add that file: ' + e.message); }
+    add.value = '';
+  } });
   root.append(h('div', { class: 'page-head' }, h('div', null, h('a', { href: '#more', class: 'back' }, '‹ More'), h('h1', null, 'Backup & data'))),
     h('div', { class: 'card' },
       h('p', null, 'Everything is stored only on this phone, inside this app. There is no account and no server, so a backup file is your only copy if the phone is lost or the app is removed.'),
@@ -80,7 +90,8 @@ export function renderData(root) {
         const s = db.settings(); s.lastBackup = new Date().toISOString(); await db.saveSettings(s); refresh();
       } }, 'Save backup file'),
       h('button', { class: 'btn block', onclick: () => saveFile(new Blob([csv()], { type: 'text/csv' }), `whole-health-daily-${today()}.csv`) }, 'Export daily table (CSV)'),
-      field('Restore from backup', restore)),
+      field('Restore from backup', restore, 'Replaces everything in the app with the backup.'),
+      field('Add from a file', add, 'Adds the records in a prepared file (for example a stack list) and keeps everything already here.')),
     h('div', { class: 'card' },
       h('button', { class: 'btn danger block', onclick: async () => {
         if (!confirm('Erase ALL data in this app? This cannot be undone.')) return;
