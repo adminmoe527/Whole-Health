@@ -113,8 +113,12 @@ export const DEFAULT_MODALITIES = [
   { key: 'redlight', name: 'Red light', icon: '🔴', fields: ['durationMin', 'area', 'distanceIn'] },
   { key: 'epsom', name: 'Epsom soak', icon: '🛁', fields: ['durationMin', 'cups', 'tempF'] },
 ];
+export const DEFAULT_ROLLOVER = 3; // 3 AM
 export function settings() {
-  return get('settings') || { id: 'settings', type: 'settings', checkin: DEFAULT_CHECKIN, modalities: DEFAULT_MODALITIES };
+  const s = get('settings') || { id: 'settings', type: 'settings', checkin: DEFAULT_CHECKIN, modalities: DEFAULT_MODALITIES };
+  if (s.rolloverHour == null) s.rolloverHour = DEFAULT_ROLLOVER;
+  if (s.backupEveryDays == null) s.backupEveryDays = 7;
+  return s;
 }
 export const saveSettings = (s) => put(s);
 

@@ -1,5 +1,5 @@
 import * as db from './db.js';
-import { h } from './util.js';
+import { h, setRollover } from './util.js';
 import * as todayV from './views/today.js';
 import * as stackV from './views/stack.js';
 import * as trainV from './views/train.js';
@@ -11,7 +11,7 @@ const ROUTES = {
   today: [todayV.render, 'today'], stack: [stackV.render, 'stack'], train: [trainV.render, 'train'],
   program: [trainV.renderProgram, 'train'], insights: [insightsV.render, 'insights'], more: [moreV.render, 'more'],
   recovery: [logsV.renderRecovery, 'more'], nutrition: [logsV.renderNutrition, 'more'], labs: [logsV.renderLabs, 'more'],
-  import: [moreV.renderImport, 'more'], data: [moreV.renderData, 'more'], 'checkin-settings': [moreV.renderCheckinSettings, 'more'],
+  settings: [moreV.renderSettings, 'more'], import: [moreV.renderImport, 'more'], data: [moreV.renderData, 'more'], 'checkin-settings': [moreV.renderCheckinSettings, 'more'],
 };
 const TABS = [['today', 'Today', '☀'], ['stack', 'Stack', '💊'], ['train', 'Train', '🏋'], ['insights', 'Reports', '📈'], ['more', 'More', '☰']];
 
@@ -35,6 +35,7 @@ function render() {
 (async () => {
   try {
     await db.init();
+    setRollover(db.settings().rolloverHour);
     await trainV.seed();
   } catch (e) {
     main.replaceChildren(h('p', { class: 'banner err' }, 'Could not open on-device storage: ' + e.message + '. Private browsing mode blocks it.'));

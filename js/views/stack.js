@@ -1,7 +1,7 @@
 // Peptides, supplements, medications: definitions + dose log.
 import * as db from '../db.js';
 import { h, sheet, field, select, num, today, nowTime, fmtDate, DOW, toast, refresh } from '../util.js';
-import { itemLabel } from '../metrics.js';
+import { itemLabel, stackItems, findItem } from '../metrics.js';
 
 export const KINDS = [['peptide', 'Peptide'], ['supplement', 'Supplement'], ['medication', 'Medication']];
 export const ROUTES = [
@@ -39,8 +39,8 @@ export function itemSheet(item) {
     h('label', { class: 'check' }, active, ' Currently taking (show on Today)'),
     h('div', { class: 'actions' },
       item ? h('button', { class: 'btn danger', onclick: async () => {
-        if (!confirm('Delete this item? Its dose history is kept.')) return;
-        await db.del(item.id); s.close(); refresh();
+        if (!confirm('Delete this item? Its dose history stays in Reports.')) return;
+        await db.put({ ...item, deleted: true, active: false }); s.close(); refresh();
       } }, 'Delete') : null,
       h('button', { class: 'btn primary', onclick: async () => {
         if (!name.value.trim()) return toast('Name is required');
@@ -52,12 +52,12 @@ export function itemSheet(item) {
 
 export async function quickDose(item, date) {
   const isToday = date === today();
-  await db.put({ type: 'dose', itemId: item.id, date, time: isToday ? nowTime() : '', dose: item.dose ?? null, unit: item.unit, route: item.route });
+  await db.put({ type: 'dose', itemId: item.id, itemName: item.name, itemForm: item.form || '', date, time: isToday ? nowTime() : '', dose: item.dose ?? null, unit: item.unit, route: item.route });
   refresh();
 }
 
 export function doseSheet(item, date, existing) {
-  const d = existing ? { ...existing } : { type: 'dose', itemId: item.id, date, time: date === today() ? nowTime() : '', dose: item.dose ?? null, unit: item.unit, route: item.route };
+  const d = existing ? { ...existing } : { type: 'dose', itemId: item.id, itemName: item.name, itemForm: item.form || '', date, time: date === today() ? nowTime() : '', dose: item.dose ?? null, unit: item.unit, route: item.route };
   const dt = h('input', { type: 'date', value: d.date });
   const time = h('input', { type: 'time', value: d.time || '' });
   const dose = h('input', { type: 'number', inputmode: 'decimal', step: 'any', value: d.dose ?? '' });
@@ -81,7 +81,7 @@ export function doseSheet(item, date, existing) {
 }
 
 export function render(root) {
-  const items = db.all('item').sort((a, b) => a.name.localeCompare(b.name));
+  const items = stackItems().sort((a, b) => a.name.localeCompare(b.name));
   root.append(h('div', { class: 'page-head' }, h('h1', null, 'Stack'),
     h('button', { class: 'btn primary small', onclick: () => itemSheet() }, '+ Add')));
   if (!items.length)
@@ -98,7 +98,7 @@ export function render(root) {
   const doses = db.all('dose').sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).slice(0, 40);
   if (doses.length) {
     root.append(h('h3', null, 'Recent doses'), h('div', { class: 'card list' }, doses.map((d) => {
-      const it = db.get(d.itemId) || { name: '(deleted item)' };
+      const it = findItem(d.itemId) || { name: 'Removed item' };
       return h('button', { class: 'list-row', onclick: () => doseSheet(it, d.date, d) },
         h('span', null, h('strong', null, itemLabel(it)),
           h('small', null, [fmtDate(d.date), d.time, d.dose != null ? `${d.dose} ${d.unit || ''}` : null, routeName(d.route), d.site].filter(Boolean).join(' · '))),

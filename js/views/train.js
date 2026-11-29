@@ -1,6 +1,6 @@
 // Strength training: 4-day program templates, live set logging, history.
 import * as db from '../db.js';
-import { h, sheet, field, select, num, today, fmtDate, DOW, weekday, toast, refresh, uid } from '../util.js';
+import { h, sheet, field, select, num, today, fmtDate, DOW, weekday, toast, refresh, uid, saveFile } from '../util.js';
 import { workoutVolume, fmtSet } from '../metrics.js';
 
 // One-sided moves log left and right reps separately. Explicit flag wins; otherwise inferred from "/ side" or "/ leg".
@@ -15,72 +15,54 @@ const LIB = {
   'Legs': ['Back squat', 'Leg press', 'Goblet squat', 'Romanian deadlift', 'Trap-bar deadlift', 'Leg curl', 'Leg extension', 'Hip thrust', 'Walking lunge', 'Split squat', 'Calf raise'],
   'Core': ['Plank', 'Cable crunch', 'Hanging knee raise', 'Pallof press', 'Back extension'],
 };
-// The user's own plan: MOE / HOME STRENGTH (prepared 2026-11-26), moved to Mon/Wed/Fri/Sat.
-// [name, muscle, sets, reps, trial load, cue]
-const PLAN_ID = 'moe-home-strength-1';
-const PROGRAM = [
-  ['Mon – Upper A', 1, 'Chest, back, shoulders and arms', [
-    ['Flat dumbbell bench press', 'Chest', 3, '10-15', '10–15 lb each', 'Feet planted. Palms slightly inward; lower only through a comfortable range. Floor press is an option.'],
-    ['Bench-supported one-arm row', 'Back', 3, '10-15 / side', 'One 15 or 20 lb', 'Support your free hand on the bench. Pull the elbow toward your hip without twisting.'],
-    ['Seated neutral-grip shoulder press', 'Shoulders', 2, '10-15', '8 or 10 lb each', 'Palms face each other. Only if overhead pressing is already comfortable — otherwise swap for 2 × 12-20 light bench-supported rear-delt raises. Do not test a painful shoulder under load.'],
-    ['Lateral raise', 'Shoulders', 2, '12-20', '3 lb each, or one 5 lb', 'Raise out and slightly forward. If using the single 5, do one arm at a time.'],
-    ['Dumbbell curl', 'Arms', 2, '10-15', '8–12 lb each', 'Keep elbows near your sides; lower without swinging. The 15 lb barbell is a lighter option.'],
-    ['Bench-supported triceps kickback', 'Arms', 2, '12-20 / side', 'One 5 or 8 lb', 'Support your free hand. Keep the upper arm still; straighten and bend the elbow.'],
-  ]],
-  ['Wed – Lower A', 3, 'Squat emphasis, hamstrings, hips and calves', [
-    ['Goblet squat', 'Legs', 3, '12-20', 'One 20 lb', 'Hold the weight at your chest. Lower under control; use a comfortable depth.'],
-    ['Supported stationary split squat', 'Legs', 3, '8-12 / leg', 'Bodyweight, then one 10–20 lb', 'Both feet stay on the floor. Touch a wall for balance and lower mostly straight down. Start without weight.'],
-    ['Dumbbell Romanian deadlift', 'Legs', 3, '12-20', '12 or 15 lb each', 'Soft knees; move hips backward. Stop the descent before your back rounds.'],
-    ['Supported single-leg calf raise', 'Legs', 3, '12-20 / leg', 'Bodyweight, then one 10–20 lb', 'Use the floor and touch a wall. Rise and lower without bouncing.'],
-    ['Dead bug (familiar version)', 'Core', 2, '6-10 / side', 'Bodyweight', 'Your usual comfortable arm-and-leg movement. Move slowly, breathe, keep your trunk steady. No added weight or longer reach. Rest 30–60 s between core sets.'],
-  ]],
-  ['Fri – Upper B', 5, 'Back, chest, rear shoulders and arms', [
-    ['Bench-supported one-arm row', 'Back', 3, '12-20 / side', 'One 15 or 20 lb', 'Same stable setup as Monday. Pause briefly with your elbow near your hip.'],
-    ['Flat dumbbell bench press', 'Chest', 3, '12-20', '10–15 lb each', 'Brief pause at a comfortable bottom position. Floor pressing is also fine.'],
-    ['Bench-supported rear-delt raise', 'Shoulders', 2, '12-20 / side', 'One 3 or 5 lb', 'Hinge forward with one hand supported. Raise the other arm out to the side without twisting.'],
-    ['Lateral raise', 'Shoulders', 2, '12-20', '3 lb each, or one 5 lb', 'Controlled movement, comfortable shoulder range; no shrugging to lift the weight.'],
-    ['Hammer curl', 'Arms', 2, '10-15', '8–12 lb each', 'Palms face each other. Keep the upper arms still and avoid leaning backward.'],
-    ['Close-grip dumbbell floor press', 'Arms', 2, '10-15', '10–15 lb each', 'Palms face each other, elbows close to your sides. Touch upper arms lightly to the floor.'],
-  ]],
-  ['Sat – Lower B', 6, 'Hip hinge emphasis, glutes, hamstrings and calves', [
-    ['Kickstand Romanian deadlift', 'Legs', 3, '10-15 / leg', 'One 20 lb, or two 15 lb', 'Most weight on the front leg; rear toes provide balance. Hinge your hips backward.'],
-    ['Reverse lunge', 'Legs', 3, '8-12 / leg', 'Bodyweight, then 8–10 lb each', 'Step back, lower comfortably, then return. Repeat the supported split squat instead if balance limits you.'],
-    ['Floor glute bridge', 'Legs', 2, '12-20', 'Bodyweight first', 'Lift and lower with the glutes without arching your back. Optional 20 lb across padded hips only if tolerated. Stop if it causes abdominal pulling, pain or pelvic pressure.'],
-    ['Floor taps (usual roller setup)', 'Core', 2, '8-12 / side', 'Bodyweight + foam roller', 'Same roller position and movement you already tolerate. Slow taps, pelvis controlled. Rest 30–60 s between core sets.'],
-    ['Supported single-leg calf raise', 'Legs', 3, '12-20 / leg', 'Bodyweight, then one 10–20 lb', 'Same floor-based version as Wednesday; keep movement controlled.'],
-  ]],
-];
-export const PLAN_NOTES = [
-  ['Session (40–50 min)', 'Warm up 5–6 min: walk easily 3–4 min, then rehearse the first two lifts with bodyweight or lighter weights. Work 32–40 min in order, resting 60–90 s between sets (90–120 s after demanding leg sets). Cool down 2–4 min easy walking. On one-sided moves finish both sides before the longer rest. If you reach 50 minutes, stop after the current set and note what remains.'],
-  ['Week 1', 'Two sets per exercise, about three good reps in reserve. From week 2 use the listed sets if recovery is normal, finishing most sets with about two good reps left.'],
-  ['Loads', 'Listed weights are starting trials, not prescriptions. Too hard: use a lighter pair. For dumbbell pairs log pounds per dumbbell. On one-sided moves use the same weight and reps on both sides; the weaker side sets the limit.'],
-  ['Progression', '1) Add reps within the range (for 3 × 10-15, work toward 15/15/15). 2) Move to the next suitable weight and return toward the low end of the range. 3) At your weight limit, add a brief pause, a 2–3 s lowering phase, or the supported one-leg variation. 4) If the heaviest suitable weight still feels easy at 25–30 reps, more resistance is the next step. Run the routine 4–6 weeks so the logs show what is improving.'],
-  ['Limits', 'No crunches of any kind, including standing. Core work is your familiar dead bugs and roller-supported floor taps only. Use comfortable shoulder ranges and breathe through each effort. Stop any movement that causes sharp pain, abdominal pulling or pelvic pressure; persistent symptoms warrant assessment.'],
-];
-
+// Programs are per-user data (B1): nothing about any one person's plan lives in the code.
+// A program file is { app:'whole-health', kind:'program', program:{ id, name, notes:[{title,text}],
+//   days:[{ name, weekday, focus, exercises:[{ name, muscle, sets, reps, load, note, sided }] }] } }.
 export async function seed() {
-  if (!db.all('exercise').length) {
-    const recs = [];
-    for (const [muscle, names] of Object.entries(LIB)) for (const name of names) recs.push({ id: uid(), type: 'exercise', name, muscle });
-    await db.putMany(recs);
-  }
-  const s = db.settings();
-  if (s.planId === PLAN_ID) return;
-  // Install the plan once: add its exercises, replace untouched starter days, keep anything edited.
+  if (db.all('exercise').length) return;
+  const recs = [];
+  for (const [muscle, names] of Object.entries(LIB)) for (const name of names) recs.push({ id: uid(), type: 'exercise', name, muscle });
+  await db.putMany(recs);
+}
+
+export async function importProgram(data) {
+  const pr = data?.program;
+  if (data?.app !== 'whole-health' || data.kind !== 'program' || !pr?.id || !Array.isArray(pr.days)) throw new Error('Not a Whole Health program file');
   const ids = new Map(db.all('exercise').map((e) => [e.name.toLowerCase(), e.id]));
   const recs = [];
   const idFor = (name, muscle) => {
-    const k = name.toLowerCase();
-    if (!ids.has(k)) { const r = { id: uid(), type: 'exercise', name, muscle }; ids.set(k, r.id); recs.push(r); }
+    const k = String(name).toLowerCase();
+    if (!ids.has(k)) { const r = { id: uid(), type: 'exercise', name: String(name), muscle: muscle || 'Custom' }; ids.set(k, r.id); recs.push(r); }
     return ids.get(k);
   };
-  for (const [name, wd, focus, list] of PROGRAM)
-    recs.push({ id: uid(), type: 'template', name, weekday: wd, focus, planId: PLAN_ID,
-      exercises: list.map(([n, muscle, sets, reps, load, note]) => ({ exerciseId: idFor(n, muscle), sets, reps, load, note })) });
-  for (const t of db.all('template').filter((x) => x.starter)) await db.del(t.id);
+  for (const d of pr.days)
+    recs.push({ id: uid(), type: 'template', name: String(d.name || 'Day'), weekday: Number(d.weekday) || 0, focus: d.focus || '', planId: pr.id,
+      exercises: (d.exercises || []).map((x) => ({ exerciseId: idFor(x.name, x.muscle), sets: Number(x.sets) || 1, reps: String(x.reps ?? ''), load: x.load || '', note: x.note || '', ...(x.sided != null ? { sided: !!x.sided } : {}) })) });
+  recs.push({ id: 'program:' + pr.id, type: 'program', planId: pr.id, name: String(pr.name || 'Program'), notes: (pr.notes || []).map((n) => ({ title: String(n.title || ''), text: String(n.text || '') })) });
+  // Re-importing the same program replaces its days instead of duplicating them. Generic starter days go too.
+  for (const t of db.all('template').filter((x) => x.planId === pr.id || x.starter)) await db.del(t.id);
   await db.putMany(recs);
-  s.planId = PLAN_ID;
-  await db.saveSettings(s);
+  return pr.days.length;
+}
+
+export function exportProgram() {
+  const tpls = templates();
+  const known = db.all('program')[0];
+  return { app: 'whole-health', kind: 'program', version: 1, program: {
+    id: known?.planId || 'program-' + uid(), name: known?.name || 'My program', notes: known?.notes || [],
+    days: tpls.map((t) => ({ name: t.name, weekday: t.weekday, focus: t.focus || '',
+      exercises: t.exercises.map((x) => { const e = db.get(x.exerciseId); return { name: e?.name || 'Exercise', muscle: e?.muscle || '', sets: x.sets, reps: x.reps, load: x.load || '', note: x.note || '', sided: isSided(x) }; }) })) } };
+}
+
+function programFilePicker() {
+  const inp = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Program file', onchange: async () => {
+    const f = inp.files[0];
+    if (!f) return;
+    try { const n = await importProgram(JSON.parse(await f.text())); toast(`Program imported · ${n} days`); refresh(); }
+    catch (e) { alert('Could not import that file: ' + e.message); }
+    inp.value = '';
+  } });
+  return inp;
 }
 
 const exName = (id) => db.get(id)?.name || '(removed exercise)';
@@ -209,9 +191,12 @@ export function render(root) {
     h('a', { class: 'btn small', href: '#program' }, 'Edit program')));
   const wd = weekday(today());
   const tpls = templates();
-  if (db.settings().planId === PLAN_ID)
-    root.append(h('details', { class: 'card plan' }, h('summary', null, 'Plan rules: session, week 1, loads, progression, limits'),
-      PLAN_NOTES.map(([t, body]) => h('p', null, h('strong', null, t + '. '), body))));
+  for (const pr of db.all('program')) if (pr.notes?.length && tpls.some((t) => t.planId === pr.planId))
+    root.append(h('details', { class: 'card plan' }, h('summary', null, `${pr.name}: plan rules`),
+      pr.notes.map((n) => h('p', null, h('strong', null, n.title + '. '), n.text))));
+  if (!tpls.length)
+    root.append(h('div', { class: 'card' }, h('p', null, 'No program yet. Import a program file, or build your days under Edit program.'),
+      field('Import a program file', programFilePicker())));
   root.append(h('div', { class: 'card list' }, tpls.map((t) =>
     h('div', { class: 'list-row' },
       h('span', null, h('strong', null, t.name + (t.weekday === wd ? ' · today' : '')),
@@ -246,6 +231,9 @@ function workoutDetail(w) {
 export function renderProgram(root) {
   root.append(h('div', { class: 'page-head' }, h('div', null, h('a', { href: '#train', class: 'back' }, '‹ Train'), h('h1', null, 'Program')),
     h('button', { class: 'btn primary small', onclick: async () => { await db.put({ type: 'template', name: 'New day', weekday: 1, exercises: [] }); refresh(); } }, '+ Day')));
+  root.append(h('div', { class: 'card' },
+    field('Import a program file', programFilePicker(), 'Adds the program and its rules. Importing the same program again replaces its days, including edits you made to them.'),
+    templates().length ? h('button', { class: 'btn block', onclick: () => saveFile(new Blob([JSON.stringify(exportProgram(), null, 1)], { type: 'application/json' }), 'whole-health-program.json') }, 'Export this program as a file') : null));
   for (const t of templates()) {
     const save = () => { delete t.starter; return db.put(t); };
     const name = h('input', { value: t.name, onchange: () => { t.name = name.value; save(); } });

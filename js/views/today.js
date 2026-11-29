@@ -1,17 +1,19 @@
 // Daily hub: doses, workout, recovery, check-in, nutrition, body — for any date.
 import * as db from '../db.js';
-import { h, today, addDays, fmtDate, weekday, fmtNum, refresh } from '../util.js';
-import { buildIndex, itemLabel, workoutVolume } from '../metrics.js';
+import { h, today, addDays, fmtDate, weekday, fmtNum, refresh, daysBetween } from '../util.js';
+import { buildIndex, itemLabel, workoutVolume, stackItems } from '../metrics.js';
+import { backupNow } from './more.js';
 import { quickDose, doseSheet, itemSheet, routeName } from './stack.js';
 import { startWorkout, activeWorkout } from './train.js';
 import { recoverySheet, recoverySummary, nutritionSheet, nutritionFor, bodySheet } from './logs.js';
 
-let date = today();
-let lastSeenToday = today();
+let date = null;
+let lastSeenToday = null;
 
 export function render(root) {
   // roll forward if the app was left open overnight
   if (lastSeenToday !== today()) { if (date === lastSeenToday) date = today(); lastSeenToday = today(); }
+  if (!date) date = today();
   const idx = buildIndex();
   const isToday = date === today();
   root.append(h('div', { class: 'page-head datebar' },
@@ -19,10 +21,22 @@ export function render(root) {
     h('div', { class: 'center' }, h('h1', null, isToday ? 'Today' : fmtDate(date)), h('small', null, isToday ? fmtDate(date) : h('button', { class: 'link', onclick: () => { date = today(); refresh(); } }, 'Back to today'))),
     h('button', { class: 'icon-btn', 'aria-label': 'Next day', disabled: isToday, onclick: () => { date = addDays(date, 1); refresh(); } }, '›')));
 
+  // ---- backup reminder (B10): the phone holds the only copy until sync exists ----
+  const s0 = db.settings();
+  const records = ['dose', 'workout', 'checkin', 'recovery', 'lab', 'nutrition', 'body'].reduce((n, t) => n + db.all(t).length, 0);
+  const since = s0.lastBackup ? daysBetween(s0.lastBackup.slice(0, 10), today()) : null;
+  const snoozed = s0.backupSnooze === today();
+  if (isToday && s0.backupEveryDays > 0 && records > 0 && !snoozed && (since == null || since >= s0.backupEveryDays))
+    root.append(h('div', { class: 'banner backup', role: 'status' },
+      h('span', null, since == null ? 'No backup yet. This phone holds the only copy of your data.' : `Last backup was ${since} days ago. This phone holds the only copy of your data.`),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn small', onclick: async () => { const s = db.settings(); s.backupSnooze = today(); await db.saveSettings(s); refresh(); } }, 'Tomorrow'),
+        h('button', { class: 'btn small primary', onclick: backupNow }, 'Back up now'))));
+
   // ---- stack ----
   const wd = weekday(date);
   const doses = idx.doses.get(date) || [];
-  const items = db.all('item').filter((i) => i.active !== false).sort((a, b) => a.name.localeCompare(b.name));
+  const items = stackItems().filter((i) => i.active !== false).sort((a, b) => a.name.localeCompare(b.name));
   const due = items.filter((i) => (i.days || []).includes(wd));
   const extra = items.filter((i) => !due.includes(i));
   const doseRow = (it) => {
@@ -70,7 +84,7 @@ export function render(root) {
   const notes = h('textarea', { rows: 2, placeholder: 'Anything unusual today? (illness, travel, alcohol, poor sleep reason…)', onchange: () => { ci.notes = notes.value; saveCi(); } }, ci.notes || '');
   root.append(h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', null, 'Check-in'), h('small', null, '0–10')),
-    db.settings().checkin.map((c) => {
+    db.settings().checkin.filter((c) => !c.archived).map((c) => {
       const row = h('div', { class: 'scale', role: 'group', 'aria-label': c.name });
       const draw = () => row.replaceChildren(...Array.from({ length: 11 }, (_, v) =>
         h('button', { class: ci.values[c.key] === v ? 'on' : '', onclick: () => { if (ci.values[c.key] === v) delete ci.values[c.key]; else ci.values[c.key] = v; saveCi(); draw(); } }, String(v))));

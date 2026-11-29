@@ -6,7 +6,7 @@ nutrition, blood work and Apple Health data on one date line and reports across 
 - **Today** – one-tap dose logging (route, injection site), workout start, sauna / red light /
   Epsom sessions, 0–10 check-in (nasal congestion, energy, custom questions), macros, body.
 - **Stack** – peptides, supplements, medications. Different forms are separate items so they can be compared.
-- **Train** – 4-day program (Mon/Wed/Fri/Sat by default), set-by-set logging with last session shown.
+- **Train** – programs are per-user data: build days in the app or import a program file. Set-by-set logging (left/right for one-sided moves) with last session shown.
 - **Reports** – trends, period A vs B comparison, "N days in a row" patterns, correlations.
 - **More** – Apple Health import (export.zip), blood work with attached files, backup/restore, CSV.
 

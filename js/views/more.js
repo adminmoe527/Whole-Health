@@ -1,6 +1,6 @@
 // More: navigation, Apple Health import, backup/restore, check-in settings.
 import * as db from '../db.js';
-import { h, toast, refresh, saveFile, today, addDays, fmtDate, field } from '../util.js';
+import { h, toast, refresh, saveFile, today, addDays, fmtDate, field, select, setRollover, getRollover } from '../util.js';
 import { importHealthFile } from '../health-import.js';
 
 export function render(root) {
@@ -15,7 +15,8 @@ export function render(root) {
     h('div', { class: 'card list' },
       link('#import', 'Import Apple Health', 'Sleep, HRV, weight, steps, MyFitnessPal macros'),
       link('#data', 'Backup & data', lastBackup ? 'Last backup ' + fmtDate(lastBackup.slice(0, 10)) : 'No backup yet'),
-      link('#checkin-settings', 'Check-in questions', 'What you rate each day')));
+      link('#checkin-settings', 'Check-in questions', 'What you rate each day'),
+      link('#settings', 'Settings', 'When a new day starts, backup reminder')));
 }
 
 // ---------- Apple Health ----------
@@ -35,7 +36,7 @@ export function renderImport(root) {
     status.replaceChildren(msg, bar);
     try {
       const t0 = Date.now();
-      const res = await importHealthFile(file, { since: sinceSel.value || undefined, onProgress: (p) => { bar.value = p; } });
+      const res = await importHealthFile(file, { since: sinceSel.value || undefined, rolloverHour: getRollover(), onProgress: (p) => { bar.value = p; } });
       await db.putMany(res.days);
       status.replaceChildren(h('p', { class: 'banner ok' },
         res.days.length
@@ -61,13 +62,35 @@ export function renderImport(root) {
 }
 
 // ---------- backup ----------
+export async function backupNow() {
+  const data = await db.exportAll();
+  await saveFile(new Blob([JSON.stringify(data)], { type: 'application/json' }), `whole-health-backup-${today()}.json`);
+  const s = db.settings(); s.lastBackup = new Date().toISOString(); delete s.backupSnooze; await db.saveSettings(s); refresh();
+}
+
+// ---------- settings: day rollover (B8), backup reminder (B10) ----------
+export function renderSettings(root) {
+  const s = db.settings();
+  const hours = [[0, 'Midnight'], [1, '1 AM'], [2, '2 AM'], [3, '3 AM'], [4, '4 AM'], [5, '5 AM'], [6, '6 AM']];
+  const roll = select(hours, s.rolloverHour, { onchange: async () => { s.rolloverHour = Number(roll.value); setRollover(s.rolloverHour); await db.saveSettings(s); toast('Saved'); refresh(); } });
+  const every = select([[0, 'Never remind'], [1, 'Every day'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']], s.backupEveryDays,
+    { onchange: async () => { s.backupEveryDays = Number(every.value); await db.saveSettings(s); toast('Saved'); } });
+  root.append(h('div', { class: 'page-head' }, h('div', null, h('a', { href: '#more', class: 'back' }, '‹ More'), h('h1', null, 'Settings'))),
+    h('div', { class: 'card' },
+      field('A new day starts at', roll, 'Anything logged before this time counts for the previous day, so a late meal, dose or session after midnight stays with the day it belongs to. It applies to what you log from now on and to Apple Health imports you run from now on (food, steps and energy; sleep always counts for the morning you wake). Days already logged or imported do not move.'),
+      h('small', { class: 'last' }, `Right now the app is on ${fmtDate(today())}.`)),
+    h('div', { class: 'card' },
+      field('Remind me to back up', every, 'Shows a reminder on Today when the last backup file is older than this. The app cannot save a backup on its own: a web app is not allowed to write files without you tapping.'),
+      h('small', { class: 'last' }, s.lastBackup ? 'Last backup: ' + fmtDate(s.lastBackup.slice(0, 10)) : 'No backup yet.')));
+}
+
 export function renderData(root) {
   const counts = ['item', 'dose', 'workout', 'recovery', 'checkin', 'nutrition', 'lab', 'healthday'].map((t) => `${db.all(t).length} ${t}`).join(' · ');
   const restore = h('input', { type: 'file', accept: '.json,application/json', onchange: async () => {
     const f = restore.files[0];
     if (!f) return;
     if (!confirm('Restore this backup? It replaces everything currently in the app.')) { restore.value = ''; return; }
-    try { await db.importAll(JSON.parse(await f.text()), { replace: true }); toast('Backup restored'); refresh(); }
+    try { await db.importAll(JSON.parse(await f.text()), { replace: true }); setRollover(db.settings().rolloverHour); toast('Backup restored'); refresh(); }
     catch (e) { alert('Restore failed: ' + e.message); }
   } });
   const add = h('input', { type: 'file', accept: '.json,application/json', onchange: async () => {
@@ -84,11 +107,7 @@ export function renderData(root) {
     h('div', { class: 'card' },
       h('p', null, 'Everything is stored only on this phone, inside this app. There is no account and no server, so a backup file is your only copy if the phone is lost or the app is removed.'),
       h('small', { class: 'last' }, counts),
-      h('button', { class: 'btn primary block', onclick: async () => {
-        const data = await db.exportAll();
-        await saveFile(new Blob([JSON.stringify(data)], { type: 'application/json' }), `whole-health-backup-${today()}.json`);
-        const s = db.settings(); s.lastBackup = new Date().toISOString(); await db.saveSettings(s); refresh();
-      } }, 'Save backup file'),
+      h('button', { class: 'btn primary block', onclick: backupNow }, 'Save backup file'),
       h('button', { class: 'btn block', onclick: () => saveFile(new Blob([csv()], { type: 'text/csv' }), `whole-health-daily-${today()}.csv`) }, 'Export daily table (CSV)'),
       field('Restore from backup', restore, 'Replaces everything in the app with the backup.'),
       field('Add from a file', add, 'Adds the records in a prepared file (for example a stack list) and keeps everything already here.')),
@@ -118,11 +137,11 @@ export function renderCheckinSettings(root) {
   const save = async () => { await db.saveSettings(s); refresh(); };
   root.append(h('div', { class: 'page-head' }, h('div', null, h('a', { href: '#more', class: 'back' }, '‹ More'), h('h1', null, 'Check-in questions'))),
     h('p', { class: 'lead' }, 'Each is rated 0–10 once a day. Add any symptom or outcome you want to test against your stack, sleep, or training.'),
-    h('div', { class: 'card list' }, s.checkin.map((c, i) => h('div', { class: 'list-row' },
+    h('div', { class: 'card list' }, s.checkin.map((c, i) => c.archived ? null : h('div', { class: 'list-row' },
       h('span', null, h('strong', null, c.name), h('small', null, `0 = ${c.lo || 'low'}, 10 = ${c.hi || 'high'}`)),
       h('button', { class: 'icon-btn', 'aria-label': 'Remove ' + c.name, onclick: () => {
-        if (!confirm(`Stop asking "${c.name}"? Past answers are kept.`)) return;
-        s.checkin = s.checkin.filter((_, j) => j !== i); save();
+        if (!confirm(`Stop asking "${c.name}"? Past answers stay in Reports.`)) return;
+        s.checkin = s.checkin.map((x, j) => (j === i ? { ...x, archived: true } : x)); save();
       } }, '✕')))),
     (() => {
       const name = h('input', { placeholder: 'e.g. Joint pain, Focus, Libido, Gut comfort' });

@@ -1,12 +1,12 @@
 // Reports: trends, A/B period comparison, streak patterns, correlations.
 import * as db from '../db.js';
 import { h, today, addDays, fmtNum, fmtShort, mean, sd, cohenD, pearson, effectLabel, num, refresh, daysBetween, dateRange } from '../util.js';
-import { metricList, buildIndex, series, rolling, firstDate, hasData, itemSpan, itemLabel } from '../metrics.js';
+import { metricList, buildIndex, series, rolling, firstDate, itemSpans, itemDates, valuesOn, stackItems, findItem, itemLabel, DEFAULT_GAP_DAYS } from '../metrics.js';
 import { lineChart, scatter } from '../charts.js';
 
 const st = {
   tab: 'trends', range: 90, charts: ['health.sleepHrs', 'checkin.congestion'], smooth: true, shade: '',
-  cmp: { a: '', b: '', aFrom: '', aTo: '', bFrom: '', bTo: '', skip: 0 },
+  cmp: { a: '', b: '', aFrom: '', aTo: '', bFrom: '', bTo: '', skip: 0, gap: DEFAULT_GAP_DAYS },
   pat: { trig: 'health.sleepHrs', op: '<', val: 6, n: 4, out: 'checkin.congestion', lag: 0 },
   cor: { x: 'health.sleepHrs', y: 'checkin.energy', lag: 0 },
 };
@@ -41,18 +41,18 @@ export function render(root) {
 // ---------- trends ----------
 function trends(root, metrics, idx, byKey) {
   const { from, to } = rangeDates();
-  const items = db.all('item');
+  const items = stackItems({ withDeleted: true });
   const shadeSel = h('select', { onchange: () => { st.shade = shadeSel.value; refresh(); } },
-    h('option', { value: '' }, 'No shading'), items.map((i) => h('option', { value: i.id, selected: st.shade === i.id }, 'Shade: ' + itemLabel(i))));
+    h('option', { value: '' }, 'No shading'), items.map((i) => h('option', { value: i.id, selected: st.shade === i.id }, 'Shade: ' + itemLabel(i) + (i.deleted ? ' (deleted)' : ''))));
   root.append(
     h('div', { class: 'chips' }, [[30, '30d'], [90, '90d'], [182, '6 mo'], [365, '1 yr'], ['all', 'All']].map(([v, l]) =>
       h('button', { class: 'chip' + (st.range === v ? ' on' : ''), onclick: () => { st.range = v; refresh(); } }, l))),
     h('div', { class: 'row' },
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.smooth, onchange: (e) => { st.smooth = e.target.checked; refresh(); } }), ' 7-day average'),
       items.length ? shadeSel : null));
-  const span = st.shade ? itemSpan(st.shade) : null;
-  const bands = span ? [{ from: span.from, to: span.to, slot: 2 }] : [];
-  if (span) root.append(h('p', { class: 'legend' }, h('span', { class: 'swatch band-2' }), ` ${itemLabel(db.get(st.shade))}: ${fmtShort(span.from)} – ${fmtShort(span.to)}`));
+  const spans = st.shade ? itemSpans(st.shade) : [];
+  const bands = spans.map((sp) => ({ from: sp.from, to: sp.to, slot: 2 }));
+  if (spans.length) root.append(h('p', { class: 'legend' }, h('span', { class: 'swatch band-2' }), ` ${itemLabel(findItem(st.shade))}: ${spanText(spans)}`));
   st.charts.forEach((key, i) => {
     const m = byKey.get(key) || metrics[0];
     const pts = series(m, from, to, idx);
@@ -73,47 +73,58 @@ function summaryLine(pts) {
 }
 
 // ---------- compare two periods ----------
+const spanText = (spans) => spans.slice(0, 4).map((sp) => (sp.from === sp.to ? fmtShort(sp.from) : `${fmtShort(sp.from)} – ${fmtShort(sp.to)}`)).join(', ') + (spans.length > 4 ? ` and ${spans.length - 4} more` : '');
+
 function compare(root, metrics, idx) {
   const c = st.cmp;
-  const items = db.all('item').sort((a, b) => a.name.localeCompare(b.name));
-  const fill = (side, id) => {
-    c[side] = id;
-    const sp = id && itemSpan(id);
-    if (sp) { c[side + 'From'] = sp.from; c[side + 'To'] = sp.to; }
-    refresh();
+  const items = stackItems({ withDeleted: true }).sort((a, b) => a.name.localeCompare(b.name));
+  // Dates that make up one side: an item's stretches of use, or a custom range.
+  const datesFor = (k) => {
+    if (c[k]) return itemDates(c[k], c.gap, c.skip);
+    const from = c[k + 'From'] && addDays(c[k + 'From'], c.skip), to = c[k + 'To'];
+    return from && to && from <= to ? dateRange(from, to) : [];
   };
   const side = (k, label) => {
-    const sel = h('select', { onchange: () => fill(k, sel.value) }, h('option', { value: '' }, 'Custom dates'),
-      items.map((i) => h('option', { value: i.id, selected: c[k] === i.id }, 'While taking ' + itemLabel(i))));
-    const f = h('input', { type: 'date', value: c[k + 'From'], onchange: () => { c[k + 'From'] = f.value; refresh(); } });
-    const t = h('input', { type: 'date', value: c[k + 'To'], onchange: () => { c[k + 'To'] = t.value; refresh(); } });
-    return h('div', { class: 'card' }, h('strong', null, label), sel, h('div', { class: 'row' }, f, t),
-      c[k] && !itemSpan(c[k]) ? h('small', { class: 'hint' }, 'No doses logged for this item yet — set dates manually.') : null);
+    const sel = h('select', { onchange: () => { c[k] = sel.value; refresh(); } }, h('option', { value: '' }, 'Custom dates'),
+      items.map((i) => h('option', { value: i.id, selected: c[k] === i.id }, 'While taking ' + itemLabel(i) + (i.deleted ? ' (deleted)' : ''))));
+    let detail;
+    if (c[k]) {
+      const spans = itemSpans(c[k], c.gap);
+      detail = h('small', { class: 'hint' }, spans.length
+        ? `${spans.length} stretch${spans.length > 1 ? 'es' : ''} of use: ${spanText(spans)}`
+        : 'No doses logged for this item yet.');
+    } else {
+      const f = h('input', { type: 'date', value: c[k + 'From'], 'aria-label': label + ' from', onchange: () => { c[k + 'From'] = f.value; refresh(); } });
+      const t = h('input', { type: 'date', value: c[k + 'To'], 'aria-label': label + ' to', onchange: () => { c[k + 'To'] = t.value; refresh(); } });
+      detail = h('div', { class: 'row' }, f, t);
+    }
+    return h('div', { class: 'card' }, h('strong', null, label), sel, detail);
   };
   const skip = h('input', { type: 'number', inputmode: 'numeric', value: c.skip, onchange: () => { c.skip = Math.max(0, num(skip.value) || 0); refresh(); } });
+  const gap = h('input', { type: 'number', inputmode: 'numeric', value: c.gap, onchange: () => { c.gap = Math.max(0, num(gap.value) ?? DEFAULT_GAP_DAYS); refresh(); } });
   root.append(
-    h('p', { class: 'lead' }, 'Compare every tracked metric between two date ranges — e.g. the weeks on creatine HCl vs the weeks on monohydrate.'),
+    h('p', { class: 'lead' }, 'Compare every tracked metric between two periods — e.g. the weeks on creatine HCl vs the weeks on monohydrate.'),
     side('a', 'Period A'), side('b', 'Period B'),
-    h('label', { class: 'field inline' }, h('span', { class: 'field-label' }, 'Ignore first days of each period'), skip),
-    h('small', { class: 'hint' }, 'Use this to drop the changeover window so carry-over from the previous item does not blur the comparison.'));
-  if (!(c.aFrom && c.aTo && c.bFrom && c.bTo)) return root.append(h('p', { class: 'empty' }, 'Pick both periods to run the comparison.'));
-  const aFrom = addDays(c.aFrom, c.skip), bFrom = addDays(c.bFrom, c.skip);
-  if (aFrom > c.aTo || bFrom > c.bTo) return root.append(h('p', { class: 'empty' }, 'A period is empty after ignoring the first days.'));
-  if (!(c.aTo < bFrom || c.bTo < aFrom)) root.append(h('p', { class: 'banner' }, 'The two periods overlap, so overlapping days are counted on both sides.'));
+    c.a || c.b ? h('label', { class: 'field inline' }, h('span', { class: 'field-label' }, 'A break longer than this many days ends a stretch'), gap) : null,
+    h('label', { class: 'field inline' }, h('span', { class: 'field-label' }, 'Ignore first days of each stretch'), skip),
+    h('small', { class: 'hint' }, '"While taking" counts only the stretches when doses were being logged, so time off an item is left out. Ignoring the first days drops the changeover window.'));
+  const A = datesFor('a'), B = datesFor('b');
+  if (!A.length || !B.length) return root.append(h('p', { class: 'empty' }, 'Pick both periods to run the comparison.'));
+  const inB = new Set(B);
+  const both = A.filter((d) => inB.has(d)).length;
+  if (both) root.append(h('p', { class: 'banner' }, `${both} day(s) fall in both periods and are counted on both sides.`));
 
   const rows = [];
   for (const m of metrics) {
     if (m.group === 'Stack' || m.sparse) continue;
-    if (!hasData(m, aFrom, c.aTo, idx) && !hasData(m, bFrom, c.bTo, idx)) continue;
-    const a = series(m, aFrom, c.aTo, idx).filter((p) => p.v != null).map((p) => p.v);
-    const b = series(m, bFrom, c.bTo, idx).filter((p) => p.v != null).map((p) => p.v);
-    if (!a.length || !b.length) continue;
-    rows.push({ m, a, b, ma: mean(a), mb: mean(b), d: cohenD(a, b) });
+    const a = valuesOn(m, A, idx), b = valuesOn(m, B, idx);
+    if (!a.vals.length || !b.vals.length || (!a.real && !b.real)) continue;
+    rows.push({ m, a: a.vals, b: b.vals, ma: mean(a.vals), mb: mean(b.vals), d: cohenD(a.vals, b.vals) });
   }
   rows.sort((x, y) => Math.abs(y.d ?? 0) - Math.abs(x.d ?? 0));
   if (!rows.length) return root.append(h('p', { class: 'empty' }, 'No metric has data in both periods yet.'));
   root.append(h('div', { class: 'card' },
-    h('small', { class: 'last' }, `A: ${daysBetween(aFrom, c.aTo) + 1} days · B: ${daysBetween(bFrom, c.bTo) + 1} days · sorted by size of difference`),
+    h('small', { class: 'last' }, `A: ${A.length} days · B: ${B.length} days · sorted by size of difference`),
     h('div', { class: 'scroll-x' }, h('table', { class: 'tbl' },
       h('thead', null, h('tr', null, h('th', null, 'Metric'), h('th', { class: 'n' }, 'A avg'), h('th', { class: 'n' }, 'B avg'), h('th', { class: 'n' }, 'Change'), h('th', null, 'Effect'))),
       h('tbody', null, rows.map((r) => {

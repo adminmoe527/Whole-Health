@@ -1,6 +1,6 @@
 // One registry of every daily metric the app can chart or compare, whatever its source.
 import * as db from './db.js';
-import { dateRange, today, addDays, mean } from './util.js';
+import { dateRange, today, addDays, mean, daysBetween } from './util.js';
 
 const HEALTH = [
   ['sleepHrs', 'Sleep', 'h'], ['deepHrs', 'Deep sleep', 'h'], ['remHrs', 'REM sleep', 'h'],
@@ -52,12 +52,37 @@ export const fmtSet = (x) => `${x.w ?? 'BW'}×${isSidedSet(x) ? `${x.rL ?? '?'}/
 export const workoutVolume = (w) =>
   (w.entries || []).reduce((s, e) => s + e.sets.reduce((t, x) => t + (x.done && x.w ? x.w * setReps(x) : 0), 0), 0);
 
+export const RM_MAX_REPS = 12;
+const rmSet = (x) => x.done && x.w > 0 && setLimitReps(x) >= 1 && setLimitReps(x) <= RM_MAX_REPS;
+const keyLabel = (k) => { const t = k.replace(/_[a-z0-9]{3}$/, '').replace(/_/g, ' '); return t.charAt(0).toUpperCase() + t.slice(1); };
+
+// Stack items for pickers and reports. Deleted items are kept as hidden records; an item
+// that was removed outright before that existed is rebuilt from its dose log.
+export function stackItems({ withDeleted = false } = {}) {
+  const items = db.all('item');
+  if (!withDeleted) return items.filter((i) => !i.deleted);
+  const known = new Set(items.map((i) => i.id));
+  const ghosts = new Map();
+  for (const d of db.all('dose')) if (!known.has(d.itemId) && !ghosts.has(d.itemId))
+    ghosts.set(d.itemId, { id: d.itemId, name: d.itemName || 'Removed item', form: d.itemForm || '', unit: d.unit || '', deleted: true });
+  return [...items, ...ghosts.values()];
+}
+export const findItem = (id) => stackItems({ withDeleted: true }).find((i) => i.id === id);
+
 // Returns [{ key, label, unit, group, get(date, idx) -> number|null }]
 export function metricList() {
   const s = db.settings();
   const out = [];
-  for (const c of s.checkin)
-    out.push({ key: 'checkin.' + c.key, label: c.name, unit: '/10', group: 'Check-in', get: (d, i) => i.checkin.get(d)?.[c.key] ?? null });
+  // Check-in questions: current ones, then removed ones that still have answers (B7).
+  const ciKeys = new Set();
+  for (const c of s.checkin) {
+    ciKeys.add(c.key);
+    out.push({ key: 'checkin.' + c.key, label: c.name + (c.archived ? ' (removed)' : ''), unit: '/10', group: 'Check-in', get: (d, i) => i.checkin.get(d)?.[c.key] ?? null });
+  }
+  const orphanCi = new Set();
+  for (const r of db.all('checkin')) for (const k of Object.keys(r.values || {})) if (!ciKeys.has(k)) orphanCi.add(k);
+  for (const k of orphanCi)
+    out.push({ key: 'checkin.' + k, label: keyLabel(k) + ' (removed)', unit: '/10', group: 'Check-in', get: (d, i) => i.checkin.get(d)?.[k] ?? null });
   for (const [k, label, unit] of HEALTH)
     out.push({ key: 'health.' + k, label, unit, group: 'Body & sleep', get: (d, i) => i.body.get(d)?.[k] ?? i.health.get(d)?.[k] ?? null });
   for (const [k, label, unit] of NUTRITION)
@@ -69,19 +94,21 @@ export function metricList() {
   for (const m of s.modalities)
     out.push({ key: 'recovery.' + m.key, label: m.name + ' minutes', unit: 'min', group: 'Recovery', zeroFill: true,
       get: (d, i) => (i.recovery.get(d) || []).filter((r) => r.modality === m.key).reduce((t, r) => t + (r.durationMin || 0), 0) });
-  for (const it of db.all('item'))
-    out.push({ key: 'dose.' + it.id, label: itemLabel(it) + ' dose', unit: it.unit || '', group: 'Stack', zeroFill: true,
+  // Stack items, including deleted ones that still have dose history (B7).
+  for (const it of stackItems({ withDeleted: true }))
+    out.push({ key: 'dose.' + it.id, label: itemLabel(it) + ' dose' + (it.deleted ? ' (deleted)' : ''), unit: it.unit || '', group: 'Stack', zeroFill: true,
       get: (d, i) => (i.doses.get(d) || []).filter((r) => r.itemId === it.id).reduce((t, r) => t + (r.dose || 0), 0) });
-  // Exercise progress: best estimated 1RM that day (Epley), only on days it was trained.
+  // Exercise progress: best estimated 1RM that day (Epley). Only weighted sets of 1–12 reps
+  // count: the formula is not reliable above that, and bodyweight sets have no load (B6).
   const exNames = new Map();
-  for (const w of db.all('workout')) for (const e of w.entries || []) if (e.sets.some((x) => x.done && x.w && setLimitReps(x))) exNames.set(e.exerciseId || e.name, e.name);
+  for (const w of db.all('workout')) for (const e of w.entries || []) if (e.sets.some(rmSet)) exNames.set(e.exerciseId || e.name, e.name);
   for (const [id, name] of exNames)
     out.push({ key: 'lift.' + id, label: name + ' est. 1RM', unit: 'lb', group: 'Lifts',
       get: (d, i) => {
         let best = null;
         for (const w of i.workouts.get(d) || []) for (const e of w.entries || [])
           if ((e.exerciseId || e.name) === id) for (const x of e.sets)
-            if (x.done && x.w && setLimitReps(x)) { const est = x.w * (1 + setLimitReps(x) / 30); if (best == null || est > best) best = est; }
+            if (rmSet(x)) { const est = x.w * (1 + setLimitReps(x) / 30); if (best == null || est > best) best = est; }
         return best;
       } });
   // Lab markers (sparse).
@@ -106,6 +133,19 @@ export function series(metric, from, to, idx = buildIndex()) {
 }
 export const values = (metric, from, to, idx) => series(metric, from, to, idx).filter((p) => p.v != null).map((p) => p.v);
 
+// Values of a metric on an arbitrary list of dates. `real` is false when every value is a
+// zero-fill (nothing was actually logged).
+export function valuesOn(metric, dates, idx) {
+  const vals = []; let real = false;
+  for (const d of dates) {
+    let v = metric.get(d, idx);
+    if (v != null && !(metric.zeroFill && v === 0)) real = true;
+    if (metric.zeroFill && v == null) v = 0;
+    if (v != null) vals.push(v);
+  }
+  return { vals, real };
+}
+
 export function rolling(points, n = 7) {
   return points.map((p, i) => {
     const win = points.slice(Math.max(0, i - n + 1), i + 1).filter((x) => x.v != null).map((x) => x.v);
@@ -119,9 +159,21 @@ export function hasData(metric, from, to, idx) {
   return false;
 }
 
-// First/last date an item was dosed.
-export function itemSpan(itemId) {
-  const ds = db.all('dose').filter((d) => d.itemId === itemId).map((d) => d.date).sort();
-  return ds.length ? { from: ds[0], to: ds[ds.length - 1], n: ds.length } : null;
+// Stretches of continuous use of an item (B9). A break longer than `gapDays` between doses
+// ends one stretch and starts another, so time off the item is not counted as time on it.
+export const DEFAULT_GAP_DAYS = 7;
+export function itemSpans(itemId, gapDays = DEFAULT_GAP_DAYS) {
+  const ds = [...new Set(db.all('dose').filter((d) => d.itemId === itemId).map((d) => d.date))].sort();
+  const spans = [];
+  for (const d of ds) {
+    const cur = spans[spans.length - 1];
+    if (cur && daysBetween(cur.to, d) <= gapDays) { cur.to = d; cur.doseDays++; }
+    else spans.push({ from: d, to: d, doseDays: 1 });
+  }
+  return spans;
+}
+// Every date inside those stretches, optionally dropping the first `skip` days of each.
+export function itemDates(itemId, gapDays, skip = 0) {
+  return itemSpans(itemId, gapDays).flatMap((sp) => { const f = addDays(sp.from, skip); return f > sp.to ? [] : dateRange(f, sp.to); });
 }
 export { addDays };

@@ -32,7 +32,12 @@ export const uid = () =>
 const pad = (n) => String(n).padStart(2, '0');
 export const ymd = (d = new Date()) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-export const today = () => ymd();
+// Day rollover (B8): before this hour, "today" is still the previous calendar day,
+// so a 1 AM post-training meal or dose lands on the day it belongs to.
+let rolloverHour = 0;
+export const setRollover = (h) => { rolloverHour = Math.max(0, Math.min(12, Number(h) || 0)); };
+export const getRollover = () => rolloverHour;
+export const today = () => ymd(new Date(Date.now() - rolloverHour * 3600000));
 export const parseYmd = (s) => {
   const [y, m, d] = s.split('-').map(Number);
   return new Date(y, m - 1, d);

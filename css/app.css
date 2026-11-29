@@ -144,6 +144,7 @@ input[type=date], input[type=time] { min-width: 0; -webkit-appearance: none; app
 .sentence input { width: 72px; flex: none; }
 .caveat { font-size: 13px; color: var(--text-2); background: var(--warn-bg); border-radius: 10px; padding: 10px 12px; }
 .banner { background: var(--warn-bg); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
+.banner.backup { margin-bottom: 12px; } .banner.backup .actions { margin-top: 8px; }
 .banner.ok { background: var(--ok-bg); } .banner.err { background: var(--err-bg); }
 .empty { color: var(--text-2); text-align: center; padding: 16px 8px; margin: 0; }
 .steps { padding-left: 20px; margin: 8px 0; } .steps li { margin: 4px 0; }

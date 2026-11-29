@@ -51,7 +51,8 @@ function ms(s) {
   return Date.parse(s.slice(0, 10) + 'T' + s.slice(11, 19) + s.slice(20, 23) + ':' + s.slice(23, 25));
 }
 
-export function createAggregator({ since } = {}) {
+export function createAggregator({ since, rolloverHour = 0 } = {}) {
+  const rh = String(Math.max(0, Math.min(12, rolloverHour | 0))).padStart(2, '0');
   const days = new Map(); // date -> { key -> state }
   let records = 0, used = 0;
   const day = (d) => { let o = days.get(d); if (!o) days.set(d, (o = {})); return o; };
@@ -64,7 +65,8 @@ export function createAggregator({ since } = {}) {
     if (!cfg) return;
     const start = attr(tag, 'startDate');
     if (!start) return;
-    const date = start.slice(0, 10);
+    // Totals logged before the day-rollover hour belong to the previous day (late meal after midnight).
+    const date = cfg.agg === 'sum' && start.slice(11, 13) < rh ? prevDay(start.slice(0, 10)) : start.slice(0, 10);
     if (since && date < since) return;
     let v = Number(attr(tag, 'value'));
     if (!Number.isFinite(v)) return;
@@ -126,6 +128,10 @@ export function createAggregator({ since } = {}) {
   return { record, finish };
 }
 const r2 = (v) => Math.round(v * 100) / 100;
+function prevDay(s) {
+  const d = new Date(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) - 86400000);
+  return d.toISOString().slice(0, 10);
+}
 
 // ---- zip: locate export.xml via the central directory, inflate as a stream ----
 const u16 = (dv, o) => dv.getUint16(o, true);
@@ -181,11 +187,11 @@ async function findXmlInZip(file) {
   return { stream, total: entry.uncomp };
 }
 
-export async function importHealthFile(file, { since, onProgress } = {}) {
+export async function importHealthFile(file, { since, rolloverHour, onProgress } = {}) {
   const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
   const isZip = head[0] === 0x50 && head[1] === 0x4b;
   const { stream, total } = isZip ? await findXmlInZip(file) : { stream: file.stream(), total: file.size };
-  const agg = createAggregator({ since });
+  const agg = createAggregator({ since, rolloverHour });
   const reader = stream.getReader();
   const dec = new TextDecoder();
   let buf = '', read = 0, lastTick = 0;
