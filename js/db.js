@@ -118,6 +118,8 @@ export function settings() {
   const s = get('settings') || { id: 'settings', type: 'settings', checkin: DEFAULT_CHECKIN, modalities: DEFAULT_MODALITIES };
   if (s.rolloverHour == null) s.rolloverHour = DEFAULT_ROLLOVER;
   if (s.backupEveryDays == null) s.backupEveryDays = 7;
+  if (s.restSec == null) s.restSec = 90;
+  if (s.restSound == null) s.restSound = true;
   return s;
 }
 export const saveSettings = (s) => put(s);

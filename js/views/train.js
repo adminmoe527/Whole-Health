@@ -30,14 +30,22 @@ export async function importProgram(data) {
   if (data?.app !== 'whole-health' || data.kind !== 'program' || !pr?.id || !Array.isArray(pr.days)) throw new Error('Not a Whole Health program file');
   const ids = new Map(db.all('exercise').map((e) => [e.name.toLowerCase(), e.id]));
   const recs = [];
-  const idFor = (name, muscle) => {
-    const k = String(name).toLowerCase();
-    if (!ids.has(k)) { const r = { id: uid(), type: 'exercise', name: String(name), muscle: muscle || 'Custom' }; ids.set(k, r.id); recs.push(r); }
-    return ids.get(k);
+  const touched = new Map();
+  const idFor = (x) => {
+    const name = String(x.name), k = name.toLowerCase();
+    // `was` renames an exercise the user already has, so its history carries over
+    const wasId = x.was && !ids.has(k) ? ids.get(String(x.was).toLowerCase()) : null;
+    if (wasId) { const r = touched.get(wasId) || { ...db.get(wasId) }; r.name = name; touched.set(wasId, r); ids.set(k, wasId); }
+    if (!ids.has(k)) { const r = { id: uid(), type: 'exercise', name, muscle: x.muscle || 'Custom' }; ids.set(k, r.id); touched.set(r.id, r); }
+    const id = ids.get(k);
+    if (safeUrl(x.video)) { const r = touched.get(id) || { ...db.get(id) }; r.video = safeUrl(x.video); touched.set(id, r); }
+    return id;
   };
   for (const d of pr.days)
     recs.push({ id: uid(), type: 'template', name: String(d.name || 'Day'), weekday: Number(d.weekday) || 0, focus: d.focus || '', planId: pr.id,
-      exercises: (d.exercises || []).map((x) => ({ exerciseId: idFor(x.name, x.muscle), sets: Number(x.sets) || 1, reps: String(x.reps ?? ''), load: x.load || '', note: x.note || '', ...(x.sided != null ? { sided: !!x.sided } : {}) })) });
+      exercises: (d.exercises || []).map((x) => ({ exerciseId: idFor(x), sets: Number(x.sets) || 1, reps: String(x.reps ?? ''), load: x.load || '', note: x.note || '',
+        ...(Number(x.rest) > 0 ? { rest: Number(x.rest) } : {}), ...(x.sided != null ? { sided: !!x.sided } : {}) })) });
+  recs.push(...touched.values());
   recs.push({ id: 'program:' + pr.id, type: 'program', planId: pr.id, name: String(pr.name || 'Program'), notes: (pr.notes || []).map((n) => ({ title: String(n.title || ''), text: String(n.text || '') })) });
   // Re-importing the same program replaces its days instead of duplicating them. Generic starter days go too.
   for (const t of db.all('template').filter((x) => x.planId === pr.id || x.starter)) await db.del(t.id);
@@ -51,7 +59,7 @@ export function exportProgram() {
   return { app: 'whole-health', kind: 'program', version: 1, program: {
     id: known?.planId || 'program-' + uid(), name: known?.name || 'My program', notes: known?.notes || [],
     days: tpls.map((t) => ({ name: t.name, weekday: t.weekday, focus: t.focus || '',
-      exercises: t.exercises.map((x) => { const e = db.get(x.exerciseId); return { name: e?.name || 'Exercise', muscle: e?.muscle || '', sets: x.sets, reps: x.reps, load: x.load || '', note: x.note || '', sided: isSided(x) }; }) })) } };
+      exercises: t.exercises.map((x) => { const e = db.get(x.exerciseId); return { name: e?.name || 'Exercise', muscle: e?.muscle || '', sets: x.sets, reps: x.reps, load: x.load || '', note: x.note || '', sided: isSided(x), ...(x.rest ? { rest: x.rest } : {}), ...(e?.video ? { video: e.video } : {}) }; }) })) } };
 }
 
 function programFilePicker() {
@@ -64,6 +72,44 @@ function programFilePicker() {
   } });
   return inp;
 }
+
+// ---- form video: a link the user pinned for the exercise, else a YouTube search for it ----
+const safeUrl = (u) => (/^https:\/\/\S+$/i.test(String(u || '').trim()) ? String(u).trim() : '');
+export const formVideoUrl = (name, pinned) => safeUrl(pinned) ||
+  'https://www.youtube.com/results?search_query=' + encodeURIComponent(String(name).replace(/\s*\([^)]*\)/g, '').trim() + ' proper form');
+
+// ---- rest timer sound: scheduled on the audio clock at the tap, so it does not depend on page timers ----
+let audioCtx = null, beepNodes = [];
+function cancelBeeps() { for (const o of beepNodes) { try { o.stop(); } catch { /* already stopped */ } } beepNodes = []; }
+function scheduleBeeps(inSeconds) {
+  cancelBeeps();
+  if (!db.settings().restSound) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t0 = audioCtx.currentTime + Math.max(0, inSeconds);
+    for (let i = 0; i < 3; i++) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = i === 2 ? 1175 : 880;
+      g.gain.setValueAtTime(0.0001, t0 + i * 0.3);
+      g.gain.exponentialRampToValueAtTime(0.5, t0 + i * 0.3 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.3 + 0.22);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t0 + i * 0.3); o.stop(t0 + i * 0.3 + 0.25);
+      beepNodes.push(o);
+    }
+  } catch { /* no audio available */ }
+}
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { /* not supported or denied */ }
+}
+const mmss = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 
 const exName = (id) => db.get(id)?.name || '(removed exercise)';
 const templates = () => db.all('template').sort((a, b) => ((a.weekday + 6) % 7) - ((b.weekday + 6) % 7));
@@ -84,7 +130,7 @@ export async function startWorkout(tpl, date = today()) {
   const entries = (tpl?.exercises || []).map((x) => {
     const last = lastSets(x.exerciseId);
     const sided = isSided(x);
-    return { exerciseId: x.exerciseId, name: exName(x.exerciseId), target: `${x.sets} × ${x.reps}`, load: x.load || '', note: x.note || '', sided,
+    return { exerciseId: x.exerciseId, name: exName(x.exerciseId), target: `${x.sets} × ${x.reps}`, load: x.load || '', note: x.note || '', sided, rest: x.rest || null,
       sets: Array.from({ length: x.sets || 3 }, (_, i) => blankSet(sided, last?.sets[i]?.w ?? last?.sets.at(-1)?.w ?? null)) };
   });
   await db.put({ type: 'workout', date, templateId: tpl?.id || null, name: tpl?.name || 'Custom workout', startTs: Date.now(), entries });
@@ -123,6 +169,43 @@ function renderActive(root, w) {
   const timer = setInterval(tick, 15000);
   setTimeout(tick, 0);
   root.append(h('div', { class: 'page-head' }, h('div', null, h('h1', null, w.name), h('small', null, fmtDate(w.date) + ' · target 40–50 min')), clock));
+  keepAwake(true);
+
+  // ---- rest timer: starts when a set is ticked, survives re-draws and reloads (end time is stored) ----
+  const restFor = (e) => e.rest || db.settings().restSec;
+  const bar = h('div', { class: 'restbar', role: 'timer', 'aria-live': 'off', hidden: true });
+  const barLabel = h('span', { class: 'rest-label' }), barTime = h('strong', { class: 'rest-time' });
+  const setRest = (ei, seconds) => {
+    w.rest = { ei, name: w.entries[ei].name, total: seconds, end: Date.now() + seconds * 1000 };
+    scheduleBeeps(seconds); save(); drawBar();
+  };
+  const clearRest = () => { delete w.rest; cancelBeeps(); save(); drawBar(); };
+  const nudge = (d) => {
+    const e = w.entries[w.rest.ei];
+    const total = Math.max(15, w.rest.total + d);
+    w.rest.end += (total - w.rest.total) * 1000; w.rest.total = total;
+    if (e) { // remember the new rest for this exercise, in this session and in the program
+      e.rest = total;
+      const tx = db.get(w.templateId)?.exercises.find((x) => x.exerciseId === e.exerciseId);
+      if (tx) { tx.rest = total; db.put(db.get(w.templateId)); }
+    }
+    scheduleBeeps((w.rest.end - Date.now()) / 1000); save(); drawBar();
+  };
+  bar.append(h('div', { class: 'rest-main' }, barLabel, barTime),
+    h('button', { class: 'btn small', 'aria-label': 'Rest 15 seconds less', onclick: () => nudge(-15) }, '−15'),
+    h('button', { class: 'btn small', 'aria-label': 'Rest 15 seconds more', onclick: () => nudge(15) }, '+15'),
+    h('button', { class: 'btn small', onclick: clearRest }, 'Skip'));
+  const drawBar = () => {
+    if (!w.rest) { bar.hidden = true; return; }
+    bar.hidden = false;
+    const left = (w.rest.end - Date.now()) / 1000;
+    bar.classList.toggle('go', left <= 0);
+    barLabel.textContent = left > 0 ? `Rest · ${w.rest.name}` : `Go · ${w.rest.name}`;
+    barTime.textContent = left > 0 ? mmss(Math.ceil(left)) : '+' + mmss(-left);
+  };
+  const restTick = setInterval(() => { if (!bar.isConnected) { clearInterval(restTick); if (!document.querySelector('.restbar')) keepAwake(false); return; } drawBar(); }, 250);
+  drawBar();
+  root.append(bar);
 
   w.entries.forEach((e, ei) => {
     const last = e.exerciseId ? lastSets(e.exerciseId, w.id) : null;
@@ -144,7 +227,9 @@ function renderActive(root, w) {
         });
         const ok = h('button', { class: 'done-btn' + (st.done ? ' on' : ''), 'aria-label': 'Mark set done', onclick: () => {
           if (!st.done) for (const { k, el, ph } of reps) if (st[k] == null && ph != null) { st[k] = ph; el.value = ph; }
-          st.done = !st.done; ok.classList.toggle('on', st.done); save();
+          st.done = !st.done; ok.classList.toggle('on', st.done);
+          const allDone = w.entries.every((x) => x.sets.every((y) => y.done));
+          if (st.done && !allDone) setRest(ei, restFor(e)); else if (!st.done && w.rest?.ei === ei) clearRest(); else { if (allDone) { delete w.rest; cancelBeeps(); drawBar(); } save(); }
         } }, '✓');
         return h('div', { class: 'set' + (sided ? ' lr' : '') }, h('span', null, String(si + 1)), wi, reps.map((x) => x.el), ok);
       }));
@@ -159,6 +244,9 @@ function renderActive(root, w) {
     drawRows();
     root.append(h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('strong', null, e.name), h('small', null, e.target || '')),
+      h('div', { class: 'ex-meta' },
+        h('a', { class: 'link', href: formVideoUrl(e.name, db.get(e.exerciseId)?.video), target: '_blank', rel: 'noopener noreferrer' }, '▶ Form video'),
+        h('small', null, `Rest ${mmss(restFor(e))}`)),
       e.load ? h('small', { class: 'last' }, 'Trial load: ' + e.load) : null,
       e.note ? h('p', { class: 'note' }, e.note) : null,
       h('small', { class: 'last' }, last ? `Last (${fmtDate(last.date, { month: 'short', day: 'numeric' })}): ` + last.sets.map(fmtSet).join(', ') : 'No previous log'),
@@ -177,6 +265,7 @@ function renderActive(root, w) {
     h('div', { class: 'actions' },
       h('button', { class: 'btn danger', onclick: async () => { if (confirm('Discard this workout?')) { await db.del(w.id); refresh(); } } }, 'Discard'),
       h('button', { class: 'btn primary', onclick: async () => {
+        delete w.rest; cancelBeeps(); keepAwake(false);
         w.endTs = Date.now();
         w.durationMin = Math.max(1, Math.round((w.endTs - w.startTs) / 60000));
         await save(); toast(`Workout saved · ${w.durationMin} min`); refresh();
@@ -243,6 +332,13 @@ export function renderProgram(root) {
       const reps = h('input', { value: x.reps, 'aria-label': 'Rep target', onchange: () => { x.reps = reps.value; save(); } });
       const note = h('input', { value: x.note || '', placeholder: 'Cue / limitation note (e.g. neutral grip, stop above parallel)', onchange: () => { x.note = note.value; save(); } });
       const load = h('input', { value: x.load || '', placeholder: 'Trial load (e.g. 10–15 lb each)', 'aria-label': 'Trial load', onchange: () => { x.load = load.value; save(); } });
+      const rest = h('input', { type: 'number', inputmode: 'numeric', value: x.rest ?? '', placeholder: String(db.settings().restSec), 'aria-label': 'Rest seconds', onchange: () => { x.rest = num(rest.value); save(); } });
+      const exRec = db.get(x.exerciseId);
+      const video = h('input', { type: 'url', inputmode: 'url', value: exRec?.video || '', placeholder: 'Form video link (optional; blank = YouTube search)', 'aria-label': 'Form video link', onchange: async () => {
+        const v = video.value.trim();
+        if (v && !safeUrl(v)) { toast('Link must start with https://'); return; }
+        if (exRec) { exRec.video = v; await db.put(exRec); }
+      } });
       const lr = h('input', { type: 'checkbox', checked: isSided(x), onchange: () => { x.sided = lr.checked; save(); } });
       const mv = (d) => () => { const j = i + d; if (j < 0 || j >= t.exercises.length) return; [t.exercises[i], t.exercises[j]] = [t.exercises[j], t.exercises[i]]; save().then(refresh); };
       return h('div', { class: 'prog-ex' },
@@ -253,8 +349,9 @@ export function renderProgram(root) {
             h('button', { class: 'icon-btn', 'aria-label': 'Swap exercise', onclick: () => exercisePicker((e) => { x.exerciseId = e.id; save().then(refresh); }) }, '⇄'),
             h('button', { class: 'icon-btn', 'aria-label': 'Remove', onclick: () => { t.exercises.splice(i, 1); save().then(refresh); } }, '✕'))),
         h('div', { class: 'prog-fields' }, sets, h('span', null, 'sets ×'), reps, h('span', null, 'reps')),
+        h('div', { class: 'prog-fields' }, rest, h('span', null, 'sec rest'), h('a', { class: 'link', href: formVideoUrl(exName(x.exerciseId), exRec?.video), target: '_blank', rel: 'noopener noreferrer' }, '▶ Form video'), h('span', null, '')),
         h('label', { class: 'check' }, lr, ' Log left and right separately'),
-        load, note);
+        load, note, video);
     });
     const estMin = Math.round(t.exercises.reduce((s, x) => s + (x.sets || 0), 0) * 2.75 + 3);
     root.append(h('div', { class: 'card' },

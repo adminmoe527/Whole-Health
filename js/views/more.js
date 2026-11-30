@@ -80,6 +80,11 @@ export function renderSettings(root) {
       field('A new day starts at', roll, 'Anything logged before this time counts for the previous day, so a late meal, dose or session after midnight stays with the day it belongs to. It applies to what you log from now on and to Apple Health imports you run from now on (food, steps and energy; sleep always counts for the morning you wake). Days already logged or imported do not move.'),
       h('small', { class: 'last' }, `Right now the app is on ${fmtDate(today())}.`)),
     h('div', { class: 'card' },
+      field('Default rest between sets', select([[30, '0:30'], [45, '0:45'], [60, '1:00'], [75, '1:15'], [90, '1:30'], [105, '1:45'], [120, '2:00'], [150, '2:30'], [180, '3:00']], s.restSec,
+        { 'aria-label': 'Default rest', onchange: async (ev) => { s.restSec = Number(ev.target.value); await db.saveSettings(s); toast('Saved'); } }),
+        'Used for any exercise without its own rest time. The timer starts when you tick a set; −15 / +15 during a rest is remembered for that exercise.'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.restSound, onchange: async (ev) => { s.restSound = ev.target.checked; await db.saveSettings(s); } }), ' Beep when rest is over')),
+    h('div', { class: 'card' },
       field('Remind me to back up', every, 'Shows a reminder on Today when the last backup file is older than this. The app cannot save a backup on its own: a web app is not allowed to write files without you tapping.'),
       h('small', { class: 'last' }, s.lastBackup ? 'Last backup: ' + fmtDate(s.lastBackup.slice(0, 10)) : 'No backup yet.')));
 }
