@@ -12,7 +12,7 @@ nutrition, blood work and Apple Health data on one date line and reports across 
 
 ## Data
 
-Everything is stored in the browser's on-device database (IndexedDB). No server, no account,
+Everything is stored in the browser's on-device database (IndexedDB). Device-only unless you sign in;
 no analytics. Use **More → Backup & data** regularly: the backup file is the only copy.
 
 ## Run / host
@@ -22,3 +22,10 @@ Deploy from branch → root). Locally: `python3 -m http.server` and open the pri
 
 On iPhone: open the hosted address in Safari → Share → **Add to Home Screen**. Always use the
 home-screen icon afterwards; Safari and the home-screen app keep separate data.
+
+## Account & sync (optional)
+
+Signing in under **More → Account & sync** copies records to a private per-user space on the
+project's Supabase backend (row-level security: a user can only read and write their own rows)
+and keeps every signed-in device in step. Sign-up is invite-only. Without signing in the app
+stays device-only. Lab report files are not synced.

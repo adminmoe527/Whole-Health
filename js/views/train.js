@@ -18,11 +18,27 @@ const LIB = {
 // Programs are per-user data (B1): nothing about any one person's plan lives in the code.
 // A program file is { app:'whole-health', kind:'program', program:{ id, name, notes:[{title,text}],
 //   days:[{ name, weekday, focus, exercises:[{ name, muscle, sets, reps, load, note, sided }] }] } }.
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 export async function seed() {
   if (db.all('exercise').length) return;
   const recs = [];
-  for (const [muscle, names] of Object.entries(LIB)) for (const name of names) recs.push({ id: uid(), type: 'exercise', name, muscle });
+  // fixed ids, so two devices that each start fresh do not create two copies of the library
+  for (const [muscle, names] of Object.entries(LIB)) for (const name of names) recs.push({ id: 'ex:' + slug(name), type: 'exercise', name, muscle });
   await db.putMany(recs);
+}
+// After a sync, two devices may each have made "Bench press". Keep the one in use, drop unused twins.
+export async function dedupeExercises() {
+  const used = new Set();
+  for (const t of db.all('template')) for (const x of t.exercises || []) used.add(x.exerciseId);
+  for (const w of db.all('workout')) for (const e of w.entries || []) used.add(e.exerciseId);
+  const groups = new Map();
+  for (const e of db.all('exercise')) { const k = e.name.toLowerCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); }
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    const keep = g.filter((e) => used.has(e.id));
+    if (!keep.length) keep.push([...g].sort((a, b) => (a.id < b.id ? -1 : 1))[0]);
+    for (const e of g) if (!keep.includes(e)) await db.del(e.id);
+  }
 }
 
 export async function importProgram(data) {

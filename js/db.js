@@ -47,7 +47,8 @@ export async function init() {
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 }
 
-export const get = (id) => cache.get(id);
+// A deleted record leaves a small tombstone (type '_tomb') so the deletion can sync to other devices.
+export const get = (id) => { const r = cache.get(id); return r && r.type !== '_tomb' ? r : undefined; };
 export const all = (type) => [...(byType.get(type)?.values() || [])];
 export const onChange = (fn) => listeners.add(fn);
 const emit = () => listeners.forEach((fn) => fn());
@@ -55,6 +56,7 @@ const emit = () => listeners.forEach((fn) => fn());
 export async function put(rec) {
   if (!rec.id) rec.id = uid();
   rec.updated = Date.now();
+  rec._d = 1; // changed on this device, not yet sent to the server
   unindex(rec.id);
   index(rec);
   const tx = idb.transaction('records', 'readwrite');
@@ -69,6 +71,7 @@ export async function putMany(recs) {
   for (const rec of recs) {
     if (!rec.id) rec.id = uid();
     rec.updated = Date.now();
+    rec._d = 1;
     unindex(rec.id);
     index(rec);
     st.put(rec);
@@ -77,11 +80,49 @@ export async function putMany(recs) {
   emit();
 }
 export async function del(id) {
+  if (!get(id)) return;
+  const tomb = { id, type: '_tomb', updated: Date.now(), _d: 1 };
   unindex(id);
+  index(tomb);
   const tx = idb.transaction('records', 'readwrite');
-  tx.objectStore('records').delete(id);
+  tx.objectStore('records').put(tomb);
   await done(tx);
   emit();
+}
+
+// ---- sync support ----
+export const dirty = () => [...cache.values()].filter((r) => r._d);
+export async function markAllDirty() {
+  const tx = idb.transaction('records', 'readwrite');
+  for (const r of cache.values()) { r._d = 1; tx.objectStore('records').put(r); }
+  await done(tx);
+}
+// After a successful upload: clear the flag unless the record changed again meanwhile.
+export async function clearDirty(sent) {
+  const tx = idb.transaction('records', 'readwrite');
+  for (const { id, updated } of sent) {
+    const r = cache.get(id);
+    if (r && r._d && r.updated === updated) { delete r._d; tx.objectStore('records').put(r); }
+  }
+  await done(tx);
+}
+// Apply records that came from the server. Newest edit wins; returns how many changed here.
+export async function applyRemote(recs) {
+  const tx = idb.transaction('records', 'readwrite');
+  let n = 0;
+  for (const rec of recs) {
+    const local = cache.get(rec.id);
+    if (local && (local.updated || 0) > (rec.updated || 0)) continue; // this device has the newer edit
+    if (local && local.updated === rec.updated && !local._d) continue; // already have it
+    delete rec._d;
+    unindex(rec.id);
+    index(rec);
+    tx.objectStore('records').put(rec);
+    n++;
+  }
+  await done(tx);
+  if (n) emit();
+  return n;
 }
 
 // ---- files (lab PDFs / photos) ----
@@ -135,13 +176,14 @@ const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer;
 
 export async function exportAll() {
   const files = (await allFiles()).map((f) => ({ ...f, data: b64(f.data) }));
-  return { app: 'whole-health', version: 1, exported: new Date().toISOString(), records: [...cache.values()], files };
+  return { app: 'whole-health', version: 1, exported: new Date().toISOString(), records: [...cache.values()].filter((r) => r.type !== '_tomb').map(({ _d, ...r }) => r), files };
 }
 export async function importAll(data, { replace = false } = {}) {
   if (data?.app !== 'whole-health' || !Array.isArray(data.records)) throw new Error('Not a Whole Health backup file');
   const tx = idb.transaction(['records', 'files'], 'readwrite');
   if (replace) { tx.objectStore('records').clear(); tx.objectStore('files').clear(); }
-  for (const r of data.records) tx.objectStore('records').put(r);
+  const now = Date.now();
+  for (const r of data.records) tx.objectStore('records').put({ ...r, updated: now, _d: 1 });
   for (const f of data.files || []) tx.objectStore('files').put({ ...f, data: unb64(f.data) });
   await done(tx);
   await init();

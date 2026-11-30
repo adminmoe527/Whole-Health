@@ -2,11 +2,15 @@
 import * as db from '../db.js';
 import { h, toast, refresh, saveFile, today, addDays, fmtDate, field, select, setRollover, getRollover } from '../util.js';
 import { importHealthFile } from '../health-import.js';
+import * as sync from '../sync.js';
 
 export function render(root) {
   const link = (href, title, sub) => h('a', { class: 'list-row', href }, h('span', null, h('strong', null, title), h('small', null, sub)), h('span', { class: 'chev' }, '›'));
   const lastBackup = db.settings().lastBackup;
+  const ss = sync.status();
   root.append(h('div', { class: 'page-head' }, h('h1', null, 'More')),
+    h('div', { class: 'card list' },
+      link('#account', 'Account & sync', ss.signedIn ? `Signed in as ${ss.email}` : 'Sign in to keep your devices in step')),
     h('div', { class: 'card list' },
       link('#recovery', 'Recovery log', 'Sauna, red light, Epsom soaks, custom'),
       link('#nutrition', 'Nutrition', 'Daily macros, manual or from Apple Health'),
@@ -61,6 +65,54 @@ export function renderImport(root) {
       h('small', { class: 'hint' }, 'The file is read on this phone only; nothing is uploaded. Re-importing is safe — each day is replaced, not duplicated. Oura, Hume, the scale and MyFitnessPal data come along if those apps write to Apple Health. When several sources report the same total (e.g. steps from phone and ring), the highest source for the day is used; Apple Health itself merges sources slightly differently, so totals can differ a little from what the Health app shows.')));
 }
 
+// ---------- account & sync ----------
+export function renderAccount(root) {
+  root.append(h('div', { class: 'page-head' }, h('div', null, h('a', { href: '#more', class: 'back' }, '‹ More'), h('h1', null, 'Account & sync'))));
+  const box = h('div');
+  root.append(box);
+  let mounted = false; // the screen is attached to the page just after this function returns
+  const draw = () => {
+    if (box.isConnected) mounted = true; else if (mounted) return off();
+    const s = sync.status();
+    if (s.signedIn) {
+      box.replaceChildren(h('div', { class: 'card' },
+        h('p', null, 'Signed in as ', h('strong', null, s.email)),
+        h('p', { class: s.status === 'error' ? 'banner err' : 'last' },
+          s.status === 'syncing' ? 'Syncing…' : s.status === 'error' ? s.error
+            : s.last ? `Last synced ${new Date(s.last).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Not synced yet'),
+        h('small', { class: 'last' }, s.pending ? `${s.pending} change(s) waiting to upload` : 'Everything on this device is uploaded.'),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn', onclick: () => { if (confirm('Sign out? Your data stays on this device but stops syncing.')) { sync.signOut(); draw(); } } }, 'Sign out'),
+          h('button', { class: 'btn primary', disabled: s.status === 'syncing', onclick: () => sync.syncNow() }, 'Sync now'))),
+        h('small', { class: 'hint' }, 'Your stack, program, logs, check-ins, labs values and settings are copied to your private account and to every device you sign in on. Lab report files (PDFs, photos) stay on the device they were added on.'));
+      return;
+    }
+    if (box.querySelector('form')) return; // keep what is being typed
+    const email = h('input', { type: 'email', autocomplete: 'username', inputmode: 'email', autocapitalize: 'none', required: true });
+    const pass = h('input', { type: 'password', autocomplete: 'current-password', minlength: 8, required: true });
+    const msg = h('p', { class: 'banner err', hidden: true });
+    const run = async (fn, btn) => {
+      if (!email.value.trim() || pass.value.length < 8) { msg.hidden = false; msg.textContent = 'Enter your email and a password of at least 8 characters.'; return; }
+      msg.hidden = true; btn.disabled = true;
+      try {
+        const r = await fn(email.value.trim(), pass.value);
+        if (r === 'confirm') { msg.hidden = false; msg.className = 'banner'; msg.textContent = 'Account created. Check your email for a confirmation link, then sign in here.'; }
+        else { toast('Signed in'); box.replaceChildren(); draw(); }
+      } catch (e) { msg.hidden = false; msg.className = 'banner err'; msg.textContent = e.message; }
+      btn.disabled = false;
+    };
+    const inBtn = h('button', { class: 'btn primary', type: 'submit' }, 'Sign in');
+    const upBtn = h('button', { class: 'btn', type: 'button', onclick: () => run(sync.signUp, upBtn) }, 'Create account');
+    box.replaceChildren(h('form', { class: 'card', onsubmit: (ev) => { ev.preventDefault(); run(sync.signIn, inBtn); } },
+      h('p', null, 'Sign in to keep this device and your others in step, and to keep a copy of your data off the phone.'),
+      field('Email', email), field('Password', pass), msg,
+      h('div', { class: 'actions' }, upBtn, inBtn)),
+      h('small', { class: 'hint' }, 'First time: enter the email you were invited with, choose a password, and tap Create account. Whatever is already on this device is uploaded to your account.'));
+  };
+  const off = sync.onStatus(draw);
+  draw();
+}
+
 // ---------- backup ----------
 export async function backupNow() {
   const data = await db.exportAll();
@@ -110,7 +162,7 @@ export function renderData(root) {
   } });
   root.append(h('div', { class: 'page-head' }, h('div', null, h('a', { href: '#more', class: 'back' }, '‹ More'), h('h1', null, 'Backup & data'))),
     h('div', { class: 'card' },
-      h('p', null, 'Everything is stored only on this phone, inside this app. There is no account and no server, so a backup file is your only copy if the phone is lost or the app is removed.'),
+      h('p', null, sync.signedIn() ? 'You are signed in, so your data is also kept in your account. A backup file is an extra copy you hold yourself, and the only place lab report files are saved off this device.' : 'Everything is stored only on this device until you sign in under Account & sync. Without that, a backup file is your only copy if the phone is lost or the app is removed.'),
       h('small', { class: 'last' }, counts),
       h('button', { class: 'btn primary block', onclick: backupNow }, 'Save backup file'),
       h('button', { class: 'btn block', onclick: () => saveFile(new Blob([csv()], { type: 'text/csv' }), `whole-health-daily-${today()}.csv`) }, 'Export daily table (CSV)'),
@@ -120,6 +172,8 @@ export function renderData(root) {
       h('button', { class: 'btn danger block', onclick: async () => {
         if (!confirm('Erase ALL data in this app? This cannot be undone.')) return;
         if (prompt('Type ERASE to confirm') !== 'ERASE') return;
+        try { await sync.eraseRemote(); } catch (e) { if (sync.signedIn() && !confirm('Could not erase the server copy (' + e.message + '). Erase this device only?')) return; }
+        sync.signOut();
         await db.wipe(); location.reload();
       } }, 'Erase all data')));
 }

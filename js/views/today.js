@@ -3,6 +3,7 @@ import * as db from '../db.js';
 import { h, today, addDays, fmtDate, weekday, fmtNum, refresh, daysBetween } from '../util.js';
 import { buildIndex, itemLabel, workoutVolume, stackItems } from '../metrics.js';
 import { backupNow } from './more.js';
+import { signedIn } from '../sync.js';
 import { quickDose, doseSheet, itemSheet, routeName } from './stack.js';
 import { startWorkout, activeWorkout } from './train.js';
 import { recoverySheet, recoverySummary, nutritionSheet, nutritionFor, bodySheet } from './logs.js';
@@ -26,7 +27,7 @@ export function render(root) {
   const records = ['dose', 'workout', 'checkin', 'recovery', 'lab', 'nutrition', 'body'].reduce((n, t) => n + db.all(t).length, 0);
   const since = s0.lastBackup ? daysBetween(s0.lastBackup.slice(0, 10), today()) : null;
   const snoozed = s0.backupSnooze === today();
-  if (isToday && s0.backupEveryDays > 0 && records > 0 && !snoozed && (since == null || since >= s0.backupEveryDays))
+  if (isToday && !signedIn() && s0.backupEveryDays > 0 && records > 0 && !snoozed && (since == null || since >= s0.backupEveryDays))
     root.append(h('div', { class: 'banner backup', role: 'status' },
       h('span', null, since == null ? 'No backup yet. This phone holds the only copy of your data.' : `Last backup was ${since} days ago. This phone holds the only copy of your data.`),
       h('div', { class: 'actions' },

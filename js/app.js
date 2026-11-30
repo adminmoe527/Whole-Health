@@ -6,12 +6,13 @@ import * as trainV from './views/train.js';
 import * as insightsV from './views/insights.js';
 import * as moreV from './views/more.js';
 import * as logsV from './views/logs.js';
+import * as sync from './sync.js';
 
 const ROUTES = {
   today: [todayV.render, 'today'], stack: [stackV.render, 'stack'], train: [trainV.render, 'train'],
   program: [trainV.renderProgram, 'train'], insights: [insightsV.render, 'insights'], more: [moreV.render, 'more'],
   recovery: [logsV.renderRecovery, 'more'], nutrition: [logsV.renderNutrition, 'more'], labs: [logsV.renderLabs, 'more'],
-  settings: [moreV.renderSettings, 'more'], import: [moreV.renderImport, 'more'], data: [moreV.renderData, 'more'], 'checkin-settings': [moreV.renderCheckinSettings, 'more'],
+  account: [moreV.renderAccount, 'more'], settings: [moreV.renderSettings, 'more'], import: [moreV.renderImport, 'more'], data: [moreV.renderData, 'more'], 'checkin-settings': [moreV.renderCheckinSettings, 'more'],
 };
 const TABS = [['today', 'Today', '☀'], ['stack', 'Stack', '💊'], ['train', 'Train', '🏋'], ['insights', 'Reports', '📈'], ['more', 'More', '☰']];
 
@@ -43,6 +44,10 @@ function render() {
   }
   window.addEventListener('hashchange', render);
   window.addEventListener('wh:refresh', render);
+  // data arrived from another device: tidy, then redraw unless the user is mid-entry
+  const idle = () => !document.querySelector('.sheet-wrap') && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  window.addEventListener('wh:synced', async () => { setRollover(db.settings().rolloverHour); await trainV.dedupeExercises(); if (idle()) render(); });
+  sync.start();
   document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.querySelector('.sheet-wrap') && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) render(); });
   render();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
