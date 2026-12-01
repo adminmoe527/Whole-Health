@@ -22,12 +22,24 @@ export function render(root) {
     h('div', { class: 'center' }, h('h1', null, isToday ? 'Today' : fmtDate(date)), h('small', null, isToday ? fmtDate(date) : h('button', { class: 'link', onclick: () => { date = today(); refresh(); } }, 'Back to today'))),
     h('button', { class: 'icon-btn', 'aria-label': 'Next day', disabled: isToday, onclick: () => { date = addDays(date, 1); refresh(); } }, '›')));
 
+  // ---- account prompt: shown until the user signs in, or for a week after "Not now" ----
+  let acctSnooze = 0;
+  try { acctSnooze = Number(localStorage.getItem('wh.acctSnooze')) || 0; } catch { /* storage blocked */ }
+  const askAccount = isToday && !signedIn() && Date.now() > acctSnooze;
+  if (askAccount)
+    root.append(h('div', { class: 'banner backup', role: 'status' },
+      h('strong', null, 'Set up your account'),
+      h('p', null, 'Sign in once so your data is kept off this phone, your devices match, and changes to your plan reach you without files.'),
+      h('div', { class: 'actions' },
+        h('button', { class: 'btn small', onclick: () => { try { localStorage.setItem('wh.acctSnooze', String(Date.now() + 7 * 86400000)); } catch { /* storage blocked */ } refresh(); } }, 'Not now'),
+        h('a', { class: 'btn small primary', href: '#account' }, 'Set up account'))));
+
   // ---- backup reminder (B10): the phone holds the only copy until sync exists ----
   const s0 = db.settings();
   const records = ['dose', 'workout', 'checkin', 'recovery', 'lab', 'nutrition', 'body'].reduce((n, t) => n + db.all(t).length, 0);
   const since = s0.lastBackup ? daysBetween(s0.lastBackup.slice(0, 10), today()) : null;
   const snoozed = s0.backupSnooze === today();
-  if (isToday && !signedIn() && s0.backupEveryDays > 0 && records > 0 && !snoozed && (since == null || since >= s0.backupEveryDays))
+  if (isToday && !askAccount && !signedIn() && s0.backupEveryDays > 0 && records > 0 && !snoozed && (since == null || since >= s0.backupEveryDays))
     root.append(h('div', { class: 'banner backup', role: 'status' },
       h('span', null, since == null ? 'No backup yet. This phone holds the only copy of your data.' : `Last backup was ${since} days ago. This phone holds the only copy of your data.`),
       h('div', { class: 'actions' },
